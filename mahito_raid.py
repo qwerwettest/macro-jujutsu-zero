@@ -383,9 +383,26 @@ class MahitoRaid(RaidBase):
                            + (f" ({d} м)" if d is not None else ""))
         nav = self.nav
 
-        # маркеров стало меньше и так держится — группа убита
+        # Маркеров стало меньше. Вблизи (метров с 20) маркер своей группы перестаёт находиться —
+        # закрывает персонаж или эффекты, — поэтому пропажа на ходу ещё не значит «группа убита»:
+        # если цель была близко, считаем, что дошли, и бьём. Убитой группа считается, только когда
+        # мы уже били (состояние fight) и маркера нет 1.5 с подряд.
         fewer = len(markers) < nav["count"]
-        if fewer:
+        if fewer and nav["state"] == "walk":
+            last_d = nav.get("last_d")
+            if last_d is not None and last_d <= a.hide_m:
+                # добегаем ещё секунду в ту же сторону (клавиши зажаты), потом бьём
+                nav.setdefault("hidden_at", now)
+                if now - nav["hidden_at"] < 1.0:
+                    time.sleep(0.05)
+                    return
+                self.release()
+                self.log(f"маркер скрылся рядом ({last_d} м) — жму {a.fight_key.upper()}")
+                nav.update(state="fight", fight_since=now, last_f=0.0, far=0)
+        else:
+            nav.pop("hidden_at", None)
+        # убита — только после удара: маркера нет 1.5 с и с первого F прошло не меньше 2 с
+        if fewer and nav["state"] == "fight" and now - nav["fight_since"] >= 2:
             if nav["fewer_since"] is None:
                 nav["fewer_since"] = now
             elif now - nav["fewer_since"] >= 1.5:
@@ -398,13 +415,18 @@ class MahitoRaid(RaidBase):
             nav["fewer_since"] = None
 
         # текущая цель — маркер, ближайший к прошлому положению цели. Если своей цели в кадре нет,
-        # а оставшийся маркер далеко — это другая группа: не переключаемся, идём как шли
+        # а оставшийся маркер далеко — это другая группа: не переключаемся на неё
         px, py = nav["pos"]
         x, y, dist = min(markers, key=lambda m: (m[0] - px) ** 2 + (m[1] - py) ** 2)
         if fewer and (x - px) ** 2 + (y - py) ** 2 > 0.3 ** 2:
+            if nav["state"] == "fight" and now - nav["last_f"] >= a.fight_every:
+                nav["last_f"] = now          # у цели: продолжаем бить, пока ждём, погаснет ли
+                pydirectinput.press(a.fight_key)
             time.sleep(0.05)
             return
         nav["pos"] = (x, y)
+        if dist is not None:
+            nav["last_d"] = dist
 
         if nav["state"] == "walk":
             keys, arrived = self.steer(x, y, dist)
@@ -622,6 +644,7 @@ def main():
     ap.add_argument("--arrive-m", type=int, default=8, help="на каком расстоянии до маркера (м) считать, что дошёл")
     ap.add_argument("--deadband", type=float, default=0.06, help="допуск по горизонтали, в пределах которого не стрейфим")
     ap.add_argument("--walk-max", type=float, default=40, help="больше скольких секунд не идти к одному маркеру")
+    ap.add_argument("--hide-m", type=int, default=30, help="маркер цели пропал, а до неё было не больше стольких метров, — значит дошли, бить")
     ap.add_argument("--kill-wait", type=float, default=10, help="сколько секунд ждать, пока маркер погаснет")
     ap.add_argument("--jiggles", type=int, default=4, help="сколько раз сдвигаться, прежде чем снова идти к маркеру")
     ap.add_argument("--jiggle-sec", type=float, default=0.7, help="на сколько секунд сдвигаться")
