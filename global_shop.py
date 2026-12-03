@@ -179,6 +179,17 @@ class GlobalShop:
             self.m.release()
             self.m.running.wait()
 
+    def save_snap(self, tag):
+        """Снимок экрана в snaps/shop_fail/ для разбора (без уведомления)."""
+        SNAP_DIR.mkdir(parents=True, exist_ok=True)
+        p = SNAP_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{tag}.png"
+        try:
+            img, _ = self.snap()
+            cv2.imwrite(str(p), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        except Exception:
+            pass
+        return p
+
     def fail(self, step, err):
         SNAP_DIR.mkdir(parents=True, exist_ok=True)
         p = SNAP_DIR / f"{datetime.now():%Y%m%d_%H%M%S}.png"
@@ -224,21 +235,35 @@ class GlobalShop:
 
     def leave_raid(self):
         self.m.release()
-        for key in ("esc", "r", "enter"):
-            pydirectinput.press(key)
-            time.sleep(0.6)
-        time.sleep(2)
         from raid_base import find_button   # Next на итогах «Failure»
 
         def click_next(img, gray):
             b = find_button(img, self.m.tpl, self.a.threshold)
-            if b and b[0] == "next":
+            if b and b[0] in ("next", "close"):
                 self.m.click(self.m.hwnd, b[1], b[2])
                 time.sleep(1)
                 return True
             return False
 
-        (x, y, _), _, gray = self.wait_for("return_top", 30, also={"next": click_next})
+        hit = None
+        for attempt in range(3):
+            # респавн; если после него висит какое-то окно (меню Esc не закрылось и т.п.) —
+            # Esc, чтобы его закрыть, и респавн ещё раз
+            for key in ("esc", "r", "enter"):
+                pydirectinput.press(key)
+                time.sleep(0.6)
+            time.sleep(2)
+            try:
+                hit, _, gray = self.wait_for("return_top", 15, also={"next": click_next})
+                break
+            except StepFailed:
+                self.save_snap("respawn")
+                self.m.log(f"магазин: после респавна нет Return (попытка {attempt + 1}) — Esc и ещё раз")
+                pydirectinput.press("esc")
+                time.sleep(1)
+        if hit is None:
+            raise StepFailed("после респавна не появилась кнопка Return")
+        x, y, _ = hit
         self.click_at(x, y, gray)
         (x, y, _), _, gray = self.wait_for("raids_close", 60)
         time.sleep(0.5)
@@ -253,6 +278,12 @@ class GlobalShop:
         time.sleep(4)            # мир прогружается
 
     def track(self):
+        # метка Global Shop сохраняется между заходами: если жёлтый маркер уже на экране — карта не нужна
+        time.sleep(1)
+        _, gray = self.snap()
+        if find(gray, self.tpl, "marker"):
+            self.m.log("магазин: метка уже стоит — иду")
+            return
         hit = None
         for _ in range(6):       # M может не сработать, пока мир догружается
             pydirectinput.press("m")
@@ -263,14 +294,33 @@ class GlobalShop:
                 continue
         if hit is None:
             raise StepFailed("карта не открылась (M)")
+        time.sleep(0.8)          # карта доезжает — берём положение подписи заново
+        _, gray = self.snap()
+        hit = find(gray, self.tpl, "map_label") or hit
         x, y, _ = hit
-        self.click_at(x, y - 55, gray)      # значок NPC над подписью
-        (x, y, _), _, gray = self.wait_for("map_track", 8)
-        self.click_at(x, y, gray)
+        tracked = False
+        # значок NPC над подписью; не открылась карточка — пробуем по самой подписи
+        for cx, cy in ((x, y - 55), (x, y)):
+            self.click_at(cx, cy, gray)
+            try:
+                (tx, ty, _), _, g2 = self.wait_for("map_track", 3)
+            except StepFailed:
+                continue
+            self.click_at(tx, ty, g2)
+            tracked = True
+            break
+        if not tracked:
+            # кнопки Track нет — скорее всего, магазин уже отслеживается (кнопка выглядит иначе)
+            self.save_snap("map")
+            self.m.log("магазин: кнопки Track не видно — похоже, метка уже стоит, закрываю карту")
         time.sleep(0.5)
-        (x, y, _), _, gray = self.wait_for("map_return", 5)
-        self.click_at(x, y, gray)
-        time.sleep(1)
+        _, gray = self.snap()
+        ret = find(gray, self.tpl, "map_return")
+        if ret:
+            self.click_at(ret[0], ret[1], gray)
+        else:
+            pydirectinput.press("m")
+        time.sleep(1.5)
 
     def walk(self):
         """К жёлтому маркеру магазина, пока не появится подсказка «F Global Shop»."""

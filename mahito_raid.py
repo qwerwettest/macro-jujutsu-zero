@@ -555,7 +555,11 @@ class MahitoRaid(RaidBase):
                         self.nav = None
                         self.phase = self.stage = None
                         if not self.shop.go():
-                            self.shop.done_hour = self.shop.target()   # в этот час больше не пытаемся
+                            # персонаж неизвестно где (мир, меню) — рейдовую логику там не крутим:
+                            # пауза, уведомление уже ушло; продолжить — F8 или кнопка в боте
+                            self.shop.done_hour = self.shop.target()
+                            self.log("магазин не удался — пауза (F8, чтобы продолжить)")
+                            self.running.clear()
                         continue
                 except Exception as e:
                     self.release()
