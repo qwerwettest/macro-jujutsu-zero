@@ -147,6 +147,7 @@ class GlobalShop:
         self.state = "рейд"          # что сейчас делает магазинная часть (для /status)
         self.done_hour = None        # час (дата+час), за который уже купили
         self.at_shop = False         # стоим у магазина
+        self.just_bought = False     # только что прошёл ресток (дальше — бесконечный рейд)
         self.last_jump = time.time()
 
     # ---- снимки и клики
@@ -448,7 +449,7 @@ class GlobalShop:
                    f"{self.stats.text().splitlines()[0]}")
         self.done_hour = target
         self.state = f"у магазина, куплено в этот раз: {bought}"
-        self.close_menu()
+        self.just_bought = True
 
     def buy_crates(self):
         """Скупка: доступные карточки Global Crate → цена → Confirm. Возвращает, сколько куплено."""

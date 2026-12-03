@@ -1,0 +1,459 @@
+"""Бесконечный рейд «The Honored One» (открыт 15 минут раз в час) и возврат в рейд Махито.
+
+Запускается после покупки в Global Shop (персонаж стоит у магазина, меню магазина открыто):
+    крестик магазина → M → карту тащим сверху вниз (до кнопки Quests) → значок «The Honored One»
+    → Teleport → персонаж летит и приземляется → F → строка «The Honored One» → Create
+    → рядом появляется голубой круг: идём в него и стоим ~10 с («Starting in N seconds»)
+    → рейд начался: респавн → 3 → R (аура) → техника обратно → спам способностей,
+      --inf-fight-sec секунд (≈3.7 млрд/с → 500 млрд за ~2.5 мин)
+    → Return слева (телепорт на старт).
+Возврат в Махито:
+    N → Return Menu → Confirm → главное меню: Gamemodes → Raids → вкладка Create → Mahito
+    → Normal → Modifiers (Weaker + Hardcore) → Create ×2 → лобби: Start → дальше обычный цикл (Ready).
+
+Шаблоны: templates/inf_*.png (окно шириной 1920) + часть шаблонов магазина (shop_*.png).
+Шаги выбора Normal / модификаторов / Confirm берут шаблоны inf_normal, inf_modifiers, inf_weaker,
+inf_hardcore, inf_confirm, если они есть (см. OPTIONAL).
+"""
+
+import time
+
+import cv2
+import numpy as np
+import pydirectinput
+
+import digits
+import vision
+import global_shop
+from global_shop import StepFailed
+
+# шаблон: область поиска (x0, y0, x1, y1) в пикселях окна шириной 1920 (None — весь экран)
+ROI = {
+    "map_label": None,                      # подпись «The Honored One» на карте
+    "teleport": (1450, 780, 1920, 940),     # Teleport в карточке на карте
+    "entry": (0, 180, 700, 420),            # строка «The Honored One» в меню Infinite Raids
+    "create": (1350, 930, 1920, 1080),      # ✓ Create внизу справа
+    "prompt": (900, 450, 1600, 750),        # подсказка «F The Honored One»
+    "starting": (500, 250, 1500, 550),      # «Starting in N seconds» — стоим в круге
+    "panel": (0, 330, 450, 460),            # «Infinite Raid (Rank N)» — рейд идёт
+    "return_menu": (300, 600, 1600, 950),   # Return Menu в меню N
+    "gamemodes": (0, 480, 900, 620),        # Gamemodes в главном меню
+    "gm_raids": (400, 400, 1500, 650),      # Raids в окне Gamemodes
+    "create_tab": (700, 0, 1400, 100),      # вкладка Create в меню Raids
+    "mahito": (0, 150, 700, 1080),          # строка Mahito в списке
+    "lobby_start": (600, 940, 1350, 1080),  # Start внизу в лобби рейда
+}
+# шаблоны, для которых пока нет скриншотов: если файла нет — шаг падает с просьбой прислать скрин
+OPTIONAL = {
+    "confirm": None,                        # Confirm после Return Menu
+    "normal": None,                         # сложность Normal
+    "modifiers": None,                      # кнопка Modifiers
+    "weaker": None,                         # модификатор Weaker
+    "hardcore": None,                       # модификатор Hardcore
+}
+THRESHOLD = 0.8
+DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
+
+
+def load_templates():
+    tpl = {}
+    for name in list(ROI) + list(OPTIONAL):
+        path = vision.TEMPLATES / f"inf_{name}.png"
+        if name in OPTIONAL and not path.exists():
+            continue
+        img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise FileNotFoundError(path)
+        if img is not None:
+            tpl[name] = img
+    return tpl
+
+
+def find(gray, tpl, name, threshold=THRESHOLD):
+    """Центр шаблона (x, y, score) в координатах окна шириной 1920 или None."""
+    if name not in tpl:
+        return None
+    t = tpl[name]
+    x0, y0, x1, y1 = ROI.get(name) or (0, 0, gray.shape[1], gray.shape[0])
+    roi = gray[y0:y1, x0:x1]
+    if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+        return None
+    _, s, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED))
+    if s < threshold:
+        return None
+    return x0 + mx + t.shape[1] / 2, y0 + my + t.shape[0] / 2, s
+
+
+def find_circle(img):
+    """Голубой круг ожидания игроков: (x, y, площадь) самого большого ярко-голубого пятна или None.
+
+    Вода вокруг тоже синяя, но темнее и без зелёного: круг ~ (10, 185, 235), вода ~ (5, 100, 180)."""
+    im = img.astype(np.int16)
+    r, g, b = im[..., 0], im[..., 1], im[..., 2]
+    m = ((g > 170) & (b > 215) & (r < 140) & (g - r > 90)).astype(np.uint8)
+    m[:300, :530] = 0          # миникарта, кнопки, сила
+    m[820:, :] = 0             # полоски HP / слоты
+    m[:, 1580:] = 0            # способности справа
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    if n < 2:
+        return None
+    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    area = int(st[k, cv2.CC_STAT_AREA])
+    if area < 400:
+        return None
+    return float(cen[k][0]), float(cen[k][1]), area
+
+
+def read_damage(img):
+    """Текст «Current Damage» для лога (свой OCR путает запятые и иногда теряет цифру,
+    поэтому бой идёт по времени, а это число — только для сведения)."""
+    x0, y0, x1, y1 = DMG_ROI
+    return digits.read_text(img[y0:y1, x0:x1]).replace("?", ",")
+
+
+class InfiniteRaid:
+    """m — макрос рейда (клики, снимки, лог, уведомления, hold/release), shop — GlobalShop."""
+
+    def __init__(self, m, shop):
+        self.m = m
+        self.a = m.a
+        self.shop = shop
+        self.tpl = load_templates()
+        self.state = "-"
+        self.last = None         # итог последнего захода (для /status)
+
+    # ---- снимки и клики
+
+    def snap(self):
+        img = vision.normalize(self.m.grab(self.m.hwnd))
+        return img, cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+
+    def click_at(self, x, y, gray):
+        self.m.click(self.m.hwnd, x / gray.shape[1], y / gray.shape[0])
+
+    def wait_for(self, name, timeout, every=0.4, shop_tpl=False, threshold=THRESHOLD):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.shop.check_running()
+            img, gray = self.snap()
+            hit = (global_shop.find(gray, self.shop.tpl, name, threshold) if shop_tpl
+                   else find(gray, self.tpl, name, threshold))
+            if hit:
+                return hit, img, gray
+            time.sleep(every)
+        raise StepFailed(f"не дождался «{name}» за {timeout:.0f} с")
+
+    def click_wait(self, name, timeout, pause=0.6, **kw):
+        (x, y, _), _, gray = self.wait_for(name, timeout, **kw)
+        time.sleep(0.3)
+        self.click_at(x, y, gray)
+        time.sleep(pause)
+
+    def need(self, name, what):
+        if name not in self.tpl:
+            raise StepFailed(f"нет шаблона inf_{name}.png — пришли скрин экрана «{what}»")
+
+    MAHITO_SCREENS = ("normal", "modifiers", "weaker", "hardcore")
+
+    def ready(self):
+        """Есть шаблоны для возврата в Махито (без них уходить из мира нельзя — застрянем в меню)."""
+        return all(n in self.tpl for n in self.MAHITO_SCREENS)
+
+    # ---- шаги
+
+    def run(self):
+        """Бесконечный рейд (если открыт), потом обратно в Махито. True — стоим в лобби Махито."""
+        inf = [("закрыть магазин", self.close_shop), ("телепорт к The Honored One", self.teleport),
+               ("создать рейд", self.create), ("круг ожидания", self.circle),
+               ("бой", self.fight), ("выход из рейда", self.leave)]
+        for name, fn in inf:
+            if not self.step(name, fn):
+                break
+        back = [("главное меню", self.to_menu), ("меню рейдов", self.open_raids),
+                ("создать рейд Махито", self.create_mahito), ("лобби Махито", self.lobby_start)]
+        for name, fn in back:
+            if not self.step(name, fn, prefix="возврат в Махито"):
+                self.state = f"ошибка: {name}"
+                return False
+        self.state = "рейд Махито"
+        return True
+
+    def step(self, name, fn, prefix="бесконечный рейд"):
+        self.state = f"{prefix}: {name}"
+        self.shop.state = self.state
+        self.m.log(f"{prefix}: {name}")
+        try:
+            fn()
+            return True
+        except StepFailed as e:
+            self.m.release()
+            self.shop.fail(f"{prefix}: {name}", e)
+            self.last = f"{time.strftime('%H:%M')} ошибка на шаге «{name}»: {e}"
+            return False
+
+    def close_shop(self):
+        for _ in range(3):
+            _, gray = self.snap()
+            if not global_shop.find(gray, self.shop.tpl, "shop_header"):
+                return
+            self.shop.close_menu()
+            time.sleep(1)
+        pydirectinput.press("esc")      # не закрылось крестиком
+        time.sleep(1)
+
+    def drag_map(self):
+        """Карту — сверху вниз почти на весь экран (как рукой: от верха до кнопки Quests)."""
+        x0, y0, w, h = vision_rect(self.m)
+        sx, sy = x0 + w // 2, y0 + int(h * 0.08)
+        ey = y0 + int(h * 0.86)
+        pydirectinput.moveTo(sx, sy)
+        time.sleep(0.1)
+        pydirectinput.mouseDown()
+        time.sleep(0.1)
+        steps = 15
+        for i in range(1, steps + 1):
+            pydirectinput.moveTo(sx, sy + (ey - sy) * i // steps)
+            time.sleep(0.02)
+        time.sleep(0.1)
+        pydirectinput.mouseUp()
+        time.sleep(0.6)
+
+    def teleport(self):
+        opened = False
+        for _ in range(5):          # M может не сработать с первого раза
+            pydirectinput.press("m")
+            try:
+                self.wait_for("map_return", 4, shop_tpl=True)
+                opened = True
+                break
+            except StepFailed:
+                continue
+        if not opened:
+            raise StepFailed("карта не открылась (M)")
+        time.sleep(0.8)
+        hit = None
+        for _ in range(3):
+            _, gray = self.snap()
+            hit = find(gray, self.tpl, "map_label")
+            if hit:
+                break
+            self.drag_map()
+        if hit is None:
+            raise StepFailed("на карте не нашёл «The Honored One»")
+        time.sleep(0.5)
+        _, gray = self.snap()
+        hit = find(gray, self.tpl, "map_label") or hit
+        x, y, _ = hit
+        for cx, cy in ((x, y - 50), (x, y)):   # значок над подписью, потом сама подпись
+            self.click_at(cx, cy, gray)
+            try:
+                self.click_wait("teleport", 3, pause=0.5)
+                break
+            except StepFailed:
+                continue
+        else:
+            raise StepFailed("не появилась кнопка Teleport")
+        # полёт и приземление; карта может остаться открытой
+        time.sleep(3)
+        _, gray = self.snap()
+        ret = global_shop.find(gray, self.shop.tpl, "map_return")
+        if ret:
+            self.click_at(ret[0], ret[1], gray)
+        self.wait_for("prompt", 12)
+
+    def create(self):
+        for _ in range(3):
+            pydirectinput.press("f")
+            try:
+                self.click_wait("entry", 4, pause=0.8)
+                break
+            except StepFailed:
+                continue
+        else:
+            raise StepFailed("меню Infinite Raids не открылось или рейд «The Honored One» закрыт")
+        self.click_wait("create", 4, pause=1.0)
+
+    def look_around(self):
+        """Повернуть камеру (правая кнопка + сдвиг мыши)."""
+        x0, y0, w, h = vision_rect(self.m)
+        pydirectinput.moveTo(x0 + w // 2, y0 + h // 2)
+        pydirectinput.mouseDown(button="right")
+        time.sleep(0.05)
+        for _ in range(5):
+            pydirectinput.moveRel(60, 0, relative=True)
+            time.sleep(0.02)
+        pydirectinput.mouseUp(button="right")
+        time.sleep(0.3)
+
+    def circle(self):
+        """Дойти до голубого круга и стоять в нём, пока рейд не начнётся."""
+        end = time.time() + self.a.inf_circle_sec
+        turns = 0
+        inside_since = None
+        try:
+            while time.time() < end:
+                self.shop.check_running()
+                img, gray = self.snap()
+                if find(gray, self.tpl, "panel"):
+                    return                           # рейд начался
+                if find(gray, self.tpl, "starting", 0.7):
+                    self.m.release()                 # стоим в круге, идёт отсчёт
+                    inside_since = inside_since or time.time()
+                    time.sleep(0.3)
+                    continue
+                inside_since = None
+                c = find_circle(img)
+                if c is None:
+                    self.m.release()
+                    turns += 1
+                    if turns % 8 == 0:               # обернулись кругом — пройти вперёд и снова искать
+                        self.m.hold({"w"})
+                        time.sleep(1.0)
+                        self.m.release()
+                    self.look_around()
+                    continue
+                x, y = c[0] / gray.shape[1], c[1] / gray.shape[0]
+                if y > 0.55 and abs(x - 0.5) < 0.12:
+                    self.m.release()                 # круг под ногами — ждём отсчёт
+                    time.sleep(0.4)
+                    continue
+                keys = {"w"}
+                if x < 0.44:
+                    keys.add("a")
+                elif x > 0.56:
+                    keys.add("d")
+                self.m.hold(keys)
+                time.sleep(0.08)
+            raise StepFailed(f"не попал в круг / рейд не начался за {self.a.inf_circle_sec:.0f} с")
+        finally:
+            self.m.release()
+
+    def fight(self):
+        a = self.a
+        time.sleep(1)
+        for key in ("esc", "r", "enter"):            # респавн
+            pydirectinput.press(key)
+            time.sleep(0.6)
+        time.sleep(a.inf_respawn_wait)
+        pydirectinput.press(a.inf_aura_slot)          # 3 → R: аура держит НПС и блокирует урон
+        time.sleep(0.6)
+        pydirectinput.press(a.inf_aura_key)
+        time.sleep(0.8)
+        if a.inf_equip:
+            pydirectinput.press(a.inf_equip)
+            time.sleep(0.4)
+        start = time.time()
+        dmg, gone_since, last_check, i = None, None, 0.0, 0
+        while time.time() - start < a.inf_fight_sec:
+            self.shop.check_running()
+            now = time.time()
+            if now - last_check > 3:
+                last_check = now
+                img, gray = self.snap()
+                if find(gray, self.tpl, "panel"):
+                    gone_since = None
+                    dmg = read_damage(img) or dmg
+                else:
+                    gone_since = gone_since or now
+                    if now - gone_since > 15:
+                        self.m.log("бесконечный рейд: панели рейда не видно 15 с — рейд кончился?")
+                        break
+                self.state = f"бесконечный рейд: бой {now - start:.0f} с, урон {dmg or '?'}"
+            pydirectinput.press(a.inf_keys[i % len(a.inf_keys)])
+            i += 1
+            time.sleep(a.key_gap)
+        self.last = f"{time.strftime('%H:%M')} бой {time.time() - start:.0f} с, урон {dmg or '?'}"
+        self.m.log(f"бесконечный рейд: {self.last}")
+
+    def leave(self):
+        for _ in range(3):
+            _, gray = self.snap()
+            hit = global_shop.find(gray, self.shop.tpl, "lobby_return")   # Return слева
+            if hit:
+                self.click_at(hit[0], hit[1], gray)
+                time.sleep(4)
+            _, gray = self.snap()
+            if not find(gray, self.tpl, "panel"):
+                return
+        raise StepFailed("не вышел из рейда (Return слева)")
+
+    # ---- обратно в Махито
+
+    def to_menu(self):
+        for _ in range(3):
+            pydirectinput.press("n")
+            try:
+                self.click_wait("return_menu", 4, pause=1.0)
+                break
+            except StepFailed:
+                pydirectinput.press("esc")
+                time.sleep(0.5)
+        else:
+            raise StepFailed("меню N / Return Menu не появилось")
+        end = time.time() + 40
+        while time.time() < end:
+            self.shop.check_running()
+            img, gray = self.snap()
+            if global_shop.find(gray, self.shop.tpl, "menu_start") or find(gray, self.tpl, "gamemodes"):
+                return
+            conf = find(gray, self.tpl, "confirm")
+            if conf:
+                self.click_at(conf[0], conf[1], gray)
+                time.sleep(1.5)
+                continue
+            time.sleep(0.5)
+        self.need("confirm", "окно Confirm после Return Menu")
+        raise StepFailed("после Return Menu не появилось главное меню")
+
+    def open_raids(self):
+        self.click_wait("gamemodes", 30, pause=1.0)
+        self.click_wait("gm_raids", 6, pause=1.5)
+        self.click_wait("create_tab", 10, pause=1.0)
+
+    def create_mahito(self):
+        self.click_wait("mahito", 6, pause=1.0)
+        self.need("normal", "выбор сложности после Mahito")
+        self.click_wait("normal", 5, pause=0.8)
+        self.need("modifiers", "кнопка Modifiers")
+        self.click_wait("modifiers", 5, pause=0.8)
+        self.need("weaker", "список модификаторов")
+        self.need("hardcore", "список модификаторов")
+        self.click_wait("weaker", 5, pause=0.5)
+        self.click_wait("hardcore", 5, pause=0.5)
+        for _ in range(2):                    # Create дважды (модификаторы → рейд)
+            self.click_wait("create", 6, pause=1.5)
+
+    def lobby_start(self):
+        self.click_wait("lobby_start", 40, pause=2.0)
+
+    def status(self):
+        return f"Бесконечный рейд: {self.last or 'ещё не было'}"
+
+
+def vision_rect(m):
+    """Клиентская область окна игры (x, y, w, h) на экране."""
+    from winutil import client_rect
+    return client_rect(m.hwnd)
+
+
+def test_mode(files):
+    tpl = load_templates()
+    for f in files:
+        bgr = cv2.imread(f)
+        if bgr is None:
+            continue
+        img = vision.normalize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        parts = [f"{n} ({h[2]:.2f})" for n in tpl if (h := find(gray, tpl, n))]
+        c = find_circle(img)
+        if c:
+            parts.append(f"круг ({c[0]:.0f},{c[1]:.0f}) S={c[2]}")
+        if find(gray, tpl, "panel"):
+            parts.append(f"урон {read_damage(img)}")
+        print(f"{f}: " + (", ".join(parts) or "ничего"))
+
+
+if __name__ == "__main__":
+    import sys
+    test_mode(sys.argv[1:])

@@ -43,6 +43,7 @@ import digits
 import tgbot
 import vision
 from global_shop import GlobalShop
+from infinite_raid import InfiniteRaid
 from winutil import find_window, user32
 from raid_base import RaidBase, find_button, load_templates, technique_equipped
 
@@ -219,6 +220,7 @@ class MahitoRaid(RaidBase):
         self.groups_killed = 0
         self.stage, self.stage_since, self.failed = None, 0.0, False
         self.shop = GlobalShop(self) if args.shop else None
+        self.inf = InfiniteRaid(self, self.shop) if self.shop and args.inf else None
         self.nav = None              # текущая цель фазы НПС (см. navigate)
         self.rewards = None          # награды этого рейда (считываются на окне Close)
         self.boss_logged = None      # последний залогированный десяток процентов HP босса
@@ -516,7 +518,10 @@ class MahitoRaid(RaidBase):
         cur = f"{int(time.time() - self.raid_start)} с" if self.raid_start else "-"
         return (f"Махито: {state}\nФаза: {ph}\nТекущий рейд идёт: {cur}\n"
                 f"Окно Roblox: {'есть' if find_window(self.a.window) else 'НЕ НАЙДЕНО'}"
-                + (f"\n{self.shop.status()}" if self.shop else ""))
+                + (f"\n{self.shop_status()}" if self.shop else ""))
+
+    def shop_status(self):
+        return self.shop.status() + (f"\n{self.inf.status()}" if self.inf else "")
 
     def tg_commands(self):
         from winutil import screenshot_png
@@ -530,7 +535,7 @@ class MahitoRaid(RaidBase):
             tgbot.Command("status", "ℹ️ Состояние", self.status_text),
             tgbot.Command("toggle", "⏯ Старт / пауза", toggle),
             tgbot.Command("screen", "🖼 Скриншот", lambda: (self.status_text(), screenshot_png())),
-        ] + ([tgbot.Command("shop", "🛒 Магазин", self.shop.status)] if self.shop else [])
+        ] + ([tgbot.Command("shop", "🛒 Магазин", self.shop_status)] if self.shop else [])
 
     # ---- главный цикл
 
@@ -550,6 +555,22 @@ class MahitoRaid(RaidBase):
                 try:
                     if self.shop.at_shop:
                         self.shop.tick()
+                        if self.shop.just_bought:
+                            self.shop.just_bought = False
+                            if self.inf and not self.inf.ready():
+                                self.log("бесконечный рейд пропущен: нет шаблонов экрана Normal/Modifiers "
+                                         "(templates/inf_normal.png и др.) — стою у магазина")
+                            if self.inf and self.inf.ready():
+                                # после рестока: бесконечный рейд, потом обратно в рейд Махито
+                                self.shop.at_shop = False
+                                ok = self.inf.run()
+                                self.last_button = time.time()
+                                self.raid_start = self.lobby_since = None
+                                if not ok:
+                                    self.log("возврат в Махито не удался — пауза (F8, чтобы продолжить)")
+                                    self.running.clear()
+                            else:
+                                self.shop.close_menu()
                         continue
                     if self.shop.due():
                         self.nav = None
@@ -685,6 +706,16 @@ def main():
                     help="в какую минуту часа бросать рейд и идти к Global Shop")
     ap.add_argument("--shop-walk-max", type=float, default=90, help="сколько секунд максимум идти до магазина")
     ap.add_argument("--shop-buy-sec", type=float, default=25, help="сколько секунд после рестока пытаться купить ящики")
+    ap.add_argument("--no-inf", dest="inf", action="store_false",
+                    help="после магазина не ходить в бесконечный рейд, а стоять у магазина")
+    ap.add_argument("--inf-keys", nargs="+", default=["z", "v", "y", "t", "f", "x", "c"],
+                    help="способности по кругу в бесконечном рейде")
+    ap.add_argument("--inf-aura-slot", default="3", help="слот техники с аурой (бесконечный рейд)")
+    ap.add_argument("--inf-aura-key", default="r", help="клавиша ауры")
+    ap.add_argument("--inf-equip", default="1", help="после ауры вернуть технику (пусто — не менять)")
+    ap.add_argument("--inf-fight-sec", type=float, default=165, help="сколько секунд бить в бесконечном рейде")
+    ap.add_argument("--inf-circle-sec", type=float, default=90, help="сколько секунд искать круг и ждать старта")
+    ap.add_argument("--inf-respawn-wait", type=float, default=4, help="пауза после респавна в бесконечном рейде, с")
     ap.add_argument("--low-hp", type=float, default=0.35, help="доля своего HP, ниже которой уворачиваться от босса")
     ap.add_argument("--dodge-key", default="q")
     ap.add_argument("--stuck-min", type=float, default=10, help="через сколько минут без кнопок слать «застрял»")
