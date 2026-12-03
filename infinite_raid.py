@@ -12,8 +12,8 @@
     → Normal → Modifiers (Weaker + Hardcore) → Create ×2 → лобби: Start → дальше обычный цикл (Ready).
 
 Шаблоны: templates/inf_*.png (окно шириной 1920) + часть шаблонов магазина (shop_*.png).
-Шаги выбора Normal / модификаторов / Confirm берут шаблоны inf_normal, inf_modifiers, inf_weaker,
-inf_hardcore, inf_confirm, если они есть (см. OPTIONAL).
+Модификаторы — переключатели: включён ли, видно по красному слову в строке «Normal, Lv. 5000+, Weaken, Hardcore»,
+поэтому повторный клик их не выключит.
 """
 
 import time
@@ -42,14 +42,18 @@ ROI = {
     "create_tab": (700, 0, 1400, 100),      # вкладка Create в меню Raids
     "mahito": (0, 150, 700, 1080),          # строка Mahito в списке
     "lobby_start": (600, 940, 1350, 1080),  # Start внизу в лобби рейда
+    "normal": (880, 610, 1920, 690),        # сложность Normal (не выбрана)
+    "normal_on": (880, 610, 1920, 690),     # сложность Normal (выбрана — белая)
+    "modifiers": (450, 970, 950, 1040),     # кнопка Modifiers
+    "modifiers2": (450, 970, 950, 1040),    # она же, когда за ней другой фон
+    "weaker": (790, 920, 1130, 1070),       # Weaken в окошке модификаторов
+    "hardcore": (790, 920, 1130, 1070),     # Hardcore там же
+    "hdr_weaken": (740, 230, 1850, 290),    # красное «Weaken» в строке над описанием — включён
+    "hdr_hardcore": (740, 230, 1850, 290),  # красное «Hardcore» — включён
 }
 # шаблоны, для которых пока нет скриншотов: если файла нет — шаг падает с просьбой прислать скрин
 OPTIONAL = {
-    "confirm": None,                        # Confirm после Return Menu
-    "normal": None,                         # сложность Normal
-    "modifiers": None,                      # кнопка Modifiers
-    "weaker": None,                         # модификатор Weaker
-    "hardcore": None,                       # модификатор Hardcore
+    "confirm": None,                        # Confirm после Return Menu (обычно его нет)
 }
 THRESHOLD = 0.8
 DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
@@ -409,16 +413,46 @@ class InfiniteRaid:
 
     def create_mahito(self):
         self.click_wait("mahito", 6, pause=1.0)
-        self.need("normal", "выбор сложности после Mahito")
-        self.click_wait("normal", 5, pause=0.8)
-        self.need("modifiers", "кнопка Modifiers")
-        self.click_wait("modifiers", 5, pause=0.8)
-        self.need("weaker", "список модификаторов")
-        self.need("hardcore", "список модификаторов")
-        self.click_wait("weaker", 5, pause=0.5)
-        self.click_wait("hardcore", 5, pause=0.5)
-        for _ in range(2):                    # Create дважды (модификаторы → рейд)
-            self.click_wait("create", 6, pause=1.5)
+        # сложность Normal
+        for _ in range(4):
+            _, gray = self.snap()
+            if find(gray, self.tpl, "normal_on"):
+                break
+            hit = find(gray, self.tpl, "normal")
+            if hit:
+                self.click_at(hit[0], hit[1], gray)
+            time.sleep(0.8)
+        else:
+            raise StepFailed("не выбралась сложность Normal")
+        # модификаторы Weaken и Hardcore (переключатели: жмём, только пока не включён)
+        for item, hdr in (("weaker", "hdr_weaken"), ("hardcore", "hdr_hardcore")):
+            for _ in range(4):
+                _, gray = self.snap()
+                if find(gray, self.tpl, hdr):
+                    break
+                hit = find(gray, self.tpl, item)
+                if hit is None:                  # окошко модификаторов закрыто — открыть
+                    # кнопка полупрозрачная, шаблон может не совпасть — тогда по её месту
+                    hit = (find(gray, self.tpl, "modifiers") or find(gray, self.tpl, "modifiers2")
+                           or (710, 1004, 0))
+                    self.click_at(hit[0], hit[1], gray)
+                    time.sleep(0.8)
+                    continue
+                self.click_at(hit[0], hit[1], gray)
+                time.sleep(0.8)
+            else:
+                raise StepFailed(f"не включился модификатор {item}")
+        # Create: первый клик может только закрыть окошко модификаторов — жмём, пока не пропадёт
+        for _ in range(4):
+            _, gray = self.snap()
+            if find(gray, self.tpl, "lobby_start"):
+                return
+            hit = find(gray, self.tpl, "create")
+            if hit is None:
+                return
+            self.click_at(hit[0], hit[1], gray)
+            time.sleep(1.5)
+        raise StepFailed("Create не сработал")
 
     def lobby_start(self):
         self.click_wait("lobby_start", 40, pause=2.0)
