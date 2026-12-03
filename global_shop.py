@@ -1,0 +1,453 @@
+"""Global Shop: в :00 магазин обновляется (общий для всех серверов), надо успеть купить Global Crate.
+
+Дорога из рейда (за --shop-leave-min минут до :00, по часам ПК):
+    респавн Esc → R → Enter → Next (итоги «Failure»), Return сверху справа
+    → загрузка → меню Raids/Join — красный крестик справа сверху
+    → лобби — Return слева → главное меню — Start
+    → M (карта) → Global Shop → Track → Return
+    → идти к жёлтому маркеру, пока не появится подсказка «F Global Shop» → F (меню магазина).
+
+Покупка: ждём в меню магазина, пока таймер «Restocks In» не дойдёт до нуля (раньше нельзя:
+ящики появляются в случайном слоте или не появляются вовсе). После рестока ищем карточки
+«Global Crate» с яркой (не серой) надписью, жмём цену → Confirm (несколько раз — игра лагает).
+Не больше 3 ящиков за цикл. Потом закрываем меню и стоим у магазина до следующего часа
+(раз в пару минут прыжок, чтобы Roblox не выкинул за бездействие).
+
+Шаблоны: templates/shop_*.png (вырезаны из скриншотов окна шириной 1920).
+"""
+
+import json
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pydirectinput
+
+import digits
+import vision
+
+BASE = Path(__file__).resolve().parent
+STATS_PATH = BASE / "shop_stats.json"
+SNAP_DIR = BASE / "snaps" / "shop_fail"
+
+# шаблон: область поиска (x0, y0, x1, y1) в пикселях окна шириной 1920 (None — по всему экрану)
+ROI = {
+    "return_top": (1150, 0, 1920, 150),     # Return справа сверху (после респавна в рейде)
+    "raids_close": (1700, 0, 1920, 100),    # крестик меню Raids / магазина
+    "lobby_return": (0, 200, 400, 320),     # Return слева в лобби
+    "menu_start": (0, 430, 800, 550),       # Start в главном меню
+    "map_label": None,                      # подпись «Global Shop» на карте
+    "map_track": (1500, 780, 1920, 920),    # Track в карточке NPC на карте
+    "map_return": (700, 980, 1250, 1080),   # Return внизу карты
+    "marker": (0, 300, 1920, 1000),         # жёлтый маркер магазина (минимап сверху слева не берём)
+    "prompt": (900, 450, 1600, 750),        # подсказка «F  Global Shop»
+    "crate_title": (300, 280, 1650, 380),   # надпись «Global Crate» на карточке
+    "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
+    "shop_header": (150, 0, 600, 70),       # «Event Shop» — меню магазина открыто
+}
+THRESHOLD = 0.8
+CRATE_BRIGHT = 200      # надпись доступного ящика белая (255), распроданного — серая (~130)
+PRICE_DY = 85           # кнопка цены под надписью карточки
+MAX_CRATES = 3          # лимит на игрока за цикл
+TIMER_ROI = (1195, 22, 1270, 56)
+OWNED_ROI = (775, 24, 855, 54)
+
+
+def load_templates():
+    tpl = {}
+    for name in ROI:
+        path = vision.TEMPLATES / f"shop_{name}.png"
+        img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise FileNotFoundError(path)
+        tpl[name] = img
+    return tpl
+
+
+def find(gray, tpl, name, threshold=THRESHOLD, many=False):
+    """Центр(ы) шаблона в координатах окна шириной 1920: (x, y, score) / список таких, или None / []."""
+    t = tpl[name]
+    x0, y0, x1, y1 = ROI[name] or (0, 0, gray.shape[1], gray.shape[0])
+    roi = gray[y0:y1, x0:x1]
+    if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+        return [] if many else None
+    res = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+    th, tw = t.shape
+    out = []
+    for _ in range(4 if many else 1):
+        _, s, _, (mx, my) = cv2.minMaxLoc(res)
+        if s < threshold:
+            break
+        out.append((x0 + mx + tw / 2, y0 + my + th / 2, s))
+        cv2.rectangle(res, (mx - tw, my - th), (mx + tw, my + th), -1, -1)
+    return out if many else (out[0] if out else None)
+
+
+def read_timer(img):
+    """Секунды до рестока из «Restocks In: MM:SS» или None."""
+    x0, y0, x1, y1 = TIMER_ROI
+    m = re.search(r"(\d{1,2})\D(\d{2})$", digits.read_text(img[y0:y1, x0:x1]))
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def read_owned(img):
+    x0, y0, x1, y1 = OWNED_ROI
+    return digits.read_number(img[y0:y1, x0:x1])
+
+
+def crates(gray, tpl):
+    """Карточки Global Crate: список (x, y, доступен ли)."""
+    out = []
+    for x, y, _ in find(gray, tpl, "crate_title", many=True):
+        th, tw = tpl["crate_title"].shape
+        r = gray[int(y - th / 2):int(y + th / 2), int(x - tw / 2):int(x + tw / 2)]
+        out.append((x, y, float(np.percentile(r, 99)) >= CRATE_BRIGHT))
+    return out
+
+
+class Stats:
+    def __init__(self):
+        self.d = {"crates": 0, "cycles": 0, "history": []}
+        if STATS_PATH.exists():
+            try:
+                self.d.update(json.loads(STATS_PATH.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+
+    def add(self, bought, owned):
+        self.d["crates"] += bought
+        self.d["cycles"] += 1
+        self.d["history"] = (self.d["history"] + [{"t": f"{datetime.now():%Y-%m-%d %H:%M}", "bought": bought,
+                                                   "tokens": owned}])[-50:]
+        STATS_PATH.write_text(json.dumps(self.d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def text(self):
+        last = self.d["history"][-1] if self.d["history"] else None
+        s = f"Global Crate куплено всего: {self.d['crates']} за {self.d['cycles']} обновлений"
+        if last:
+            s += f"\nПоследнее: {last['t']} — {last['bought']} шт., токенов осталось {last['tokens'] or '?'}"
+        return s
+
+
+class StepFailed(Exception):
+    pass
+
+
+class GlobalShop:
+    """Поход в Global Shop и покупка ящиков. m — макрос рейда (клики, снимки, лог, уведомления)."""
+
+    def __init__(self, m):
+        self.m = m
+        self.a = m.a
+        self.tpl = load_templates()
+        self.stats = Stats()
+        self.state = "рейд"          # что сейчас делает магазинная часть (для /status)
+        self.done_hour = None        # час (дата+час), за который уже купили
+        self.at_shop = False         # стоим у магазина
+        self.last_jump = time.time()
+
+    # ---- снимки и клики
+
+    def snap(self):
+        hwnd = self.m.hwnd
+        img = vision.normalize(self.m.grab(hwnd))
+        return img, cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+
+    def click_at(self, x, y, gray):
+        self.m.click(self.m.hwnd, x / gray.shape[1], y / gray.shape[0])
+
+    def wait_for(self, name, timeout, every=0.4, also=None):
+        """Ждать шаблон name до timeout с; also — {имя: действие} для экранов, которые бывают по пути."""
+        end = time.time() + timeout
+        while time.time() < end:
+            self.check_running()
+            img, gray = self.snap()
+            hit = find(gray, self.tpl, name)
+            if hit:
+                return hit, img, gray
+            for other, action in (also or {}).items():
+                if action(img, gray):
+                    break
+            time.sleep(every)
+        raise StepFailed(f"не дождался «{name}» за {timeout:.0f} с")
+
+    def check_running(self):
+        if not self.m.running.is_set():
+            self.m.release()
+            self.m.running.wait()
+
+    def fail(self, step, err):
+        SNAP_DIR.mkdir(parents=True, exist_ok=True)
+        p = SNAP_DIR / f"{datetime.now():%Y%m%d_%H%M%S}.png"
+        try:
+            img, _ = self.snap()
+            cv2.imwrite(str(p), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+        except Exception:
+            pass
+        self.m.release()
+        self.m.log(f"магазин: {step} — {err} (снимок {p.relative_to(BASE)})")
+        self.m.notify(f"⚠️ Global Shop: {step} — {err}", with_screen=True)
+
+    # ---- когда идти
+
+    def target(self):
+        """Ближайший ресток, ради которого идём/ждём: час, который наступит в ближайшие 5 минут."""
+        return (datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H")
+
+    def due(self):
+        """Пора уходить из рейда к магазину (за shop_leave_min минут до :00)."""
+        now = datetime.now()
+        return (self.a.shop and not self.at_shop and now.minute >= self.a.shop_leave_min
+                and self.done_hour != self.target())
+
+    # ---- дорога
+
+    def go(self):
+        """Из рейда до меню магазина. True — стоим у магазина."""
+        steps = [("выход из рейда", self.leave_raid), ("главное меню", self.to_world),
+                 ("метка на карте", self.track), ("дорога к магазину", self.walk)]
+        for name, fn in steps:
+            self.state = name
+            self.m.log(f"магазин: {name}")
+            try:
+                fn()
+            except StepFailed as e:
+                self.fail(name, e)
+                self.state = f"ошибка: {name}"
+                return False
+        self.at_shop = True
+        self.state = "у магазина"
+        return True
+
+    def leave_raid(self):
+        self.m.release()
+        for key in ("esc", "r", "enter"):
+            pydirectinput.press(key)
+            time.sleep(0.6)
+        time.sleep(2)
+        from raid_base import find_button   # Next на итогах «Failure»
+
+        def click_next(img, gray):
+            b = find_button(img, self.m.tpl, self.a.threshold)
+            if b and b[0] == "next":
+                self.m.click(self.m.hwnd, b[1], b[2])
+                time.sleep(1)
+                return True
+            return False
+
+        (x, y, _), _, gray = self.wait_for("return_top", 30, also={"next": click_next})
+        self.click_at(x, y, gray)
+        (x, y, _), _, gray = self.wait_for("raids_close", 60)
+        time.sleep(0.5)
+        self.click_at(x, y, gray)
+
+    def to_world(self):
+        (x, y, _), _, gray = self.wait_for("lobby_return", 20)
+        self.click_at(x, y, gray)
+        (x, y, _), _, gray = self.wait_for("menu_start", 60)
+        time.sleep(0.5)
+        self.click_at(x, y, gray)
+        time.sleep(4)            # мир прогружается
+
+    def track(self):
+        hit = None
+        for _ in range(6):       # M может не сработать, пока мир догружается
+            pydirectinput.press("m")
+            try:
+                hit, _, gray = self.wait_for("map_label", 5)
+                break
+            except StepFailed:
+                continue
+        if hit is None:
+            raise StepFailed("карта не открылась (M)")
+        x, y, _ = hit
+        self.click_at(x, y - 55, gray)      # значок NPC над подписью
+        (x, y, _), _, gray = self.wait_for("map_track", 8)
+        self.click_at(x, y, gray)
+        time.sleep(0.5)
+        (x, y, _), _, gray = self.wait_for("map_return", 5)
+        self.click_at(x, y, gray)
+        time.sleep(1)
+
+    def walk(self):
+        """К жёлтому маркеру магазина, пока не появится подсказка «F Global Shop»."""
+        a = self.a
+        start = time.time()
+        end = start + a.shop_walk_max
+        last_jump = lost = 0.0
+        next_detour = start + 8
+        try:
+            while time.time() < end:
+                self.check_running()
+                img, gray = self.snap()
+                if find(gray, self.tpl, "prompt"):
+                    self.m.release()
+                    time.sleep(0.3)
+                    pydirectinput.press("f")
+                    self.wait_for("shop_header", 5)
+                    return
+                mk = find(gray, self.tpl, "marker")
+                now = time.time()
+                if mk is None:
+                    # маркер не виден: вблизи он пропадает, а сзади — за кадром; чуть назад
+                    lost = lost or now
+                    if now - lost > 2:
+                        self.m.hold({"s"})
+                    time.sleep(0.1)
+                    continue
+                lost = 0.0
+                x = mk[0] / gray.shape[1]
+                keys = {"w"}
+                if x < 0.42:
+                    keys.add("a")
+                elif x > 0.58:
+                    keys.add("d")
+                if now > next_detour:
+                    # идём уже долго и не дошли — может, упёрлись: секунду в обход и снова к маркеру
+                    side = "a" if x > 0.5 else "d"
+                    self.m.log(f"магазин: долго иду — обхожу ({'S+' + side.upper()})")
+                    self.m.hold({"s", side})
+                    time.sleep(1.0)
+                    next_detour = time.time() + 8
+                    continue
+                self.m.hold(keys)
+                if now - last_jump >= a.jump_pause:
+                    for i in range(a.jump_count):
+                        if i:
+                            time.sleep(a.jump_gap)
+                        pydirectinput.press("space")
+                    last_jump = time.time()
+                time.sleep(0.05)
+            raise StepFailed(f"не дошёл до магазина за {a.shop_walk_max:.0f} с")
+        finally:
+            self.m.release()
+
+    # ---- у магазина
+
+    def open_menu(self):
+        """Открыть меню магазина (стоим рядом). True — открыто."""
+        for _ in range(3):
+            _, gray = self.snap()
+            if find(gray, self.tpl, "shop_header"):
+                return True
+            pydirectinput.press("f")
+            time.sleep(1.5)
+        _, gray = self.snap()
+        return bool(find(gray, self.tpl, "shop_header"))
+
+    def close_menu(self):
+        _, gray = self.snap()
+        hit = find(gray, self.tpl, "raids_close")
+        if hit:
+            self.click_at(hit[0], hit[1], gray)
+
+    def tick(self):
+        """Один шаг, пока стоим у магазина: к :59 открыть меню и ждать ресток, в остальное время — анти-AFK."""
+        now = datetime.now()
+        if now.minute >= 59 and self.done_hour != self.target():
+            self.buy_cycle()
+            return
+        if time.time() - self.last_jump > 120:
+            pydirectinput.press("space")
+            self.last_jump = time.time()
+        self.state = f"у магазина, жду {now.hour + 1 if now.hour < 23 else 0:02d}:00"
+        time.sleep(1)
+
+    def buy_cycle(self):
+        """Ждать ресток в меню магазина и скупить ящики."""
+        target = self.target()
+        self.state = "в меню магазина, жду ресток"
+        if not self.open_menu():
+            self.fail("меню магазина", "не открылось (F) — персонаж отошёл от магазина?")
+            self.done_hour = target
+            return
+        owned_before = None
+        # ждём, пока таймер дойдёт до нуля (или перескочит на ~59:xx — ресток уже был)
+        last_t = None
+        deadline = time.time() + 150
+        while time.time() < deadline:
+            self.check_running()
+            img, gray = self.snap()
+            owned_before = owned_before or read_owned(img)
+            t = read_timer(img)
+            if t is not None:
+                if t == 0 or (last_t is not None and last_t <= 30 and t >= 3000):
+                    break
+                last_t = t
+            elif datetime.now().minute == 0:
+                break          # таймер не читается — по часам ПК
+            if not find(gray, self.tpl, "shop_header"):
+                self.open_menu()
+            time.sleep(0.1)
+        self.m.log("магазин: ресток — ищу Global Crate")
+        self.state = "ресток, покупаю"
+        clicks = self.buy_crates()
+        time.sleep(1.5)
+        img, _ = self.snap()
+        owned = read_owned(img)
+        # сколько куплено на самом деле — по расходу токенов (ящик 1000); не прочиталось — по подтверждениям
+        if owned_before and owned is not None and 0 <= owned_before - owned <= MAX_CRATES * 1000:
+            bought = (owned_before - owned) // 1000
+        else:
+            bought = clicks
+        self.stats.add(bought, owned)
+        self.m.log(f"магазин: куплено Global Crate {bought} (токенов {owned_before or '?'} → {owned or '?'}) | "
+                   f"{self.stats.text().splitlines()[0]}")
+        self.done_hour = target
+        self.state = f"у магазина, куплено в этот раз: {bought}"
+        self.close_menu()
+
+    def buy_crates(self):
+        """Скупка: доступные карточки Global Crate → цена → Confirm. Возвращает, сколько куплено."""
+        bought = 0
+        end = time.time() + self.a.shop_buy_sec
+        while bought < MAX_CRATES and time.time() < end:
+            img, gray = self.snap()
+            conf = find(gray, self.tpl, "confirm")
+            if conf:
+                # окно подтверждения: жмём несколько раз — игра может не принять первый клик
+                for _ in range(3):
+                    self.click_at(conf[0], conf[1], gray)
+                    time.sleep(0.12)
+                bought += 1
+                time.sleep(0.4)
+                continue
+            avail = [c for c in crates(gray, self.tpl) if c[2]]
+            if not avail:
+                time.sleep(0.15)
+                continue
+            x, y, _ = avail[0]
+            self.click_at(x, y + PRICE_DY, gray)
+            time.sleep(0.25)
+        return bought
+
+    def status(self):
+        return f"Магазин: {self.state}\n{self.stats.text()}"
+
+
+def test_mode(files):
+    tpl = load_templates()
+    for f in files:
+        bgr = cv2.imread(f)
+        if bgr is None:
+            continue
+        img = vision.normalize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        hits = [f"{n} ({h[2]:.2f})" for n in ROI if n != "crate_title" and (h := find(gray, tpl, n))]
+        parts = [", ".join(hits) or "ничего"]
+        cr = crates(gray, tpl)
+        if cr:
+            parts.append("ящики: " + ", ".join(f"x={x:.0f} {'доступен' if ok else 'серый'}" for x, _, ok in cr))
+        if find(gray, tpl, "shop_header"):
+            t = read_timer(img)
+            parts.append(f"ресток через {t // 60}:{t % 60:02d}" if t is not None else "таймер не прочитан")
+            parts.append(f"токенов {read_owned(img)}")
+        print(f"{Path(f).name}: " + "; ".join(parts))
+
+
+if __name__ == "__main__":
+    import sys
+    test_mode(sys.argv[1:])

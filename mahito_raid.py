@@ -42,6 +42,7 @@ import pydirectinput
 import digits
 import tgbot
 import vision
+from global_shop import GlobalShop
 from winutil import find_window, user32
 from raid_base import RaidBase, find_button, load_templates, technique_equipped
 
@@ -217,6 +218,7 @@ class MahitoRaid(RaidBase):
         self.lobby_since = None     # когда нажали Retry (до Ready маркеры не трогаем)
         self.groups_killed = 0
         self.stage, self.stage_since, self.failed = None, 0.0, False
+        self.shop = GlobalShop(self) if args.shop else None
         self.nav = None              # текущая цель фазы НПС (см. navigate)
         self.rewards = None          # награды этого рейда (считываются на окне Close)
         self.boss_logged = None      # последний залогированный десяток процентов HP босса
@@ -513,7 +515,8 @@ class MahitoRaid(RaidBase):
         ph = self.PHASES.get(self.phase, "фаза НПС" if (self.phase or "").startswith("nav") else "-")
         cur = f"{int(time.time() - self.raid_start)} с" if self.raid_start else "-"
         return (f"Махито: {state}\nФаза: {ph}\nТекущий рейд идёт: {cur}\n"
-                f"Окно Roblox: {'есть' if find_window(self.a.window) else 'НЕ НАЙДЕНО'}")
+                f"Окно Roblox: {'есть' if find_window(self.a.window) else 'НЕ НАЙДЕНО'}"
+                + (f"\n{self.shop.status()}" if self.shop else ""))
 
     def tg_commands(self):
         from winutil import screenshot_png
@@ -527,7 +530,7 @@ class MahitoRaid(RaidBase):
             tgbot.Command("status", "ℹ️ Состояние", self.status_text),
             tgbot.Command("toggle", "⏯ Старт / пауза", toggle),
             tgbot.Command("screen", "🖼 Скриншот", lambda: (self.status_text(), screenshot_png())),
-        ]
+        ] + ([tgbot.Command("shop", "🛒 Магазин", self.shop.status)] if self.shop else [])
 
     # ---- главный цикл
 
@@ -541,6 +544,24 @@ class MahitoRaid(RaidBase):
                 self.release()
                 time.sleep(1)
                 continue
+
+            # Global Shop: за shop_leave_min мин до :00 бросаем рейд и идём к магазину, потом стоим там
+            if self.shop:
+                try:
+                    if self.shop.at_shop:
+                        self.shop.tick()
+                        continue
+                    if self.shop.due():
+                        self.nav = None
+                        self.phase = self.stage = None
+                        if not self.shop.go():
+                            self.shop.done_hour = self.shop.target()   # в этот час больше не пытаемся
+                        continue
+                except Exception as e:
+                    self.release()
+                    self.log(f"магазин: ошибка {e}")
+                    time.sleep(2)
+                    continue
             try:
                 raw = self.grab(hwnd)
                 img = vision.normalize(raw)
@@ -654,6 +675,12 @@ def main():
     ap.add_argument("--stuck-sec", type=float, default=4.0, help="расстояние до маркера не уменьшается столько секунд — застрял, обходить")
     ap.add_argument("--detour-sec", type=float, default=1.5, help="сколько секунд держать обходную комбинацию клавиш")
     ap.add_argument("--stage-max", type=float, default=120, help="этап рейда дольше стольких секунд — респавн (Esc, R, Enter)")
+    ap.add_argument("--no-shop", dest="shop", action="store_false",
+                    help="не ходить в Global Shop за ящиками")
+    ap.add_argument("--shop-leave-min", type=int, default=57,
+                    help="в какую минуту часа бросать рейд и идти к Global Shop")
+    ap.add_argument("--shop-walk-max", type=float, default=90, help="сколько секунд максимум идти до магазина")
+    ap.add_argument("--shop-buy-sec", type=float, default=25, help="сколько секунд после рестока пытаться купить ящики")
     ap.add_argument("--low-hp", type=float, default=0.35, help="доля своего HP, ниже которой уворачиваться от босса")
     ap.add_argument("--dodge-key", default="q")
     ap.add_argument("--stuck-min", type=float, default=10, help="через сколько минут без кнопок слать «застрял»")
