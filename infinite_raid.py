@@ -202,11 +202,16 @@ class InfiniteRaid:
         pydirectinput.press("esc")      # не закрылось крестиком
         time.sleep(1)
 
-    def drag_map(self):
-        """Карту — сверху вниз почти на весь экран (как рукой: от верха до кнопки Quests)."""
+    def drag_map(self, part=1.0):
+        """Карту — сверху вниз почти на весь экран (как рукой: от верха до кнопки Quests).
+        part < 0 — обратно вверх на эту долю."""
         x0, y0, w, h = vision_rect(self.m)
-        sx, sy = x0 + w // 2, y0 + int(h * 0.08)
-        ey = y0 + int(h * 0.86)
+        top, bottom = y0 + int(h * 0.08), y0 + int(h * 0.86)
+        sx = x0 + w // 2
+        if part > 0:
+            sy, ey = top, top + int((bottom - top) * part)
+        else:
+            sy, ey = bottom, bottom - int((bottom - top) * -part)
         pydirectinput.moveTo(sx, sy)
         time.sleep(0.1)
         pydirectinput.mouseDown()
@@ -220,32 +225,24 @@ class InfiniteRaid:
         time.sleep(0.6)
 
     def teleport(self):
-        opened = False
-        for _ in range(5):          # M может не сработать с первого раза
-            pydirectinput.press("m")
-            try:
-                self.wait_for("map_return", 4, shop_tpl=True)
-                opened = True
-                break
-            except StepFailed:
-                continue
-        if not opened:
+        if not self.shop.open_map():
             raise StepFailed("карта не открылась (M)")
         time.sleep(0.8)
         hit = None
-        for _ in range(3):
+        # карта открывается вокруг персонажа (у магазина) — тащим вниз; перетащили лишнее — чуть назад
+        for drag in (None, 1.0, -0.5, 1.0):
+            if drag:
+                self.drag_map(drag)
             _, gray = self.snap()
-            hit = find(gray, self.tpl, "map_label")
+            hit = global_shop.find_map(gray, [self.tpl["map_label"]])
             if hit:
                 break
-            self.drag_map()
         if hit is None:
-            raise StepFailed("на карте не нашёл «The Honored One»")
-        time.sleep(0.5)
-        _, gray = self.snap()
-        hit = find(gray, self.tpl, "map_label") or hit
-        x, y, _ = hit
-        for cx, cy in ((x, y - 50), (x, y)):   # значок над подписью, потом сама подпись
+            p = self.shop.save_snap("inf_map")
+            raise StepFailed(f"на карте не нашёл «The Honored One» (снимок {p.name})")
+        x, y, score, sc = hit
+        self.m.log(f"бесконечный рейд: «The Honored One» на карте ({x:.0f},{y:.0f}) совпадение {score:.2f}")
+        for cx, cy in ((x, y - 50 * sc), (x, y)):   # значок над подписью, потом сама подпись
             self.click_at(cx, cy, gray)
             try:
                 self.click_wait("teleport", 3, pause=0.5)
@@ -403,7 +400,6 @@ class InfiniteRaid:
                 time.sleep(1.5)
                 continue
             time.sleep(0.5)
-        self.need("confirm", "окно Confirm после Return Menu")
         raise StepFailed("после Return Menu не появилось главное меню")
 
     def open_raids(self):

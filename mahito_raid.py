@@ -708,7 +708,7 @@ def main():
     ap.add_argument("--shop-buy-sec", type=float, default=25, help="сколько секунд после рестока пытаться купить ящики")
     ap.add_argument("--no-inf", dest="inf", action="store_false",
                     help="после магазина не ходить в бесконечный рейд, а стоять у магазина")
-    ap.add_argument("--inf-keys", nargs="+", default=["z", "v", "y", "t", "f", "x", "c"],
+    ap.add_argument("--inf-keys", nargs="+", default=["v", "f", "x", "c"],
                     help="способности по кругу в бесконечном рейде")
     ap.add_argument("--inf-aura-slot", default="3", help="слот техники с аурой (бесконечный рейд)")
     ap.add_argument("--inf-aura-key", default="r", help="клавиша ауры")

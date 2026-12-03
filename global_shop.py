@@ -56,8 +56,30 @@ TIMER_ROI = (1195, 22, 1270, 56)
 OWNED_ROI = (775, 24, 855, 54)
 
 
+MAP_THRESHOLD = 0.68    # подписи на карте ищем в нескольких масштабах (карта помнит зум) — совпадение ниже
+MAP_SCALES = np.arange(0.7, 1.42, 0.03)
+
+
+def find_map(gray, templates, threshold=MAP_THRESHOLD):
+    """Подпись на карте при любом зуме: (x, y, score, масштаб) лучшего совпадения или None.
+
+    templates — список шаблонов одной подписи (вырезанных при разном зуме)."""
+    best = None
+    for t in templates:
+        for sc in MAP_SCALES:
+            tt = cv2.resize(t, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_LINEAR)
+            _, s, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(gray, tt, cv2.TM_CCOEFF_NORMED))
+            if best is None or s > best[2]:
+                # масштаб относительно первого шаблона (по ширине) — для сдвига к значку над подписью
+                best = (mx + tt.shape[1] / 2, my + tt.shape[0] / 2, s, tt.shape[1] / templates[0].shape[1])
+    return best if best and best[2] >= threshold else None
+
+
 def load_templates():
     tpl = {}
+    extra = vision.TEMPLATES / "shop_map_label2.png"     # подпись Global Shop при другом зуме карты
+    if extra.exists():
+        tpl["map_label2"] = cv2.imread(str(extra), cv2.IMREAD_GRAYSCALE)
     for name in ROI:
         path = vision.TEMPLATES / f"shop_{name}.png"
         img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
@@ -285,23 +307,20 @@ class GlobalShop:
         if find(gray, self.tpl, "marker"):
             self.m.log("магазин: метка уже стоит — иду")
             return
-        hit = None
-        for _ in range(6):       # M может не сработать, пока мир догружается
-            pydirectinput.press("m")
-            try:
-                hit, _, gray = self.wait_for("map_label", 5)
-                break
-            except StepFailed:
-                continue
-        if hit is None:
+        if not self.open_map():
             raise StepFailed("карта не открылась (M)")
-        time.sleep(0.8)          # карта доезжает — берём положение подписи заново
+        time.sleep(0.8)          # карта доезжает
         _, gray = self.snap()
-        hit = find(gray, self.tpl, "map_label") or hit
-        x, y, _ = hit
+        labels = [self.tpl["map_label"]] + ([self.tpl["map_label2"]] if "map_label2" in self.tpl else [])
+        hit = find_map(gray, labels)
+        if hit is None:
+            p = self.save_snap("map")
+            raise StepFailed(f"на карте не нашёл подпись Global Shop (снимок {p.name})")
+        x, y, score, sc = hit
+        self.m.log(f"магазин: подпись Global Shop на карте ({x:.0f},{y:.0f}) совпадение {score:.2f}, масштаб {sc:.2f}")
         tracked = False
         # значок NPC над подписью; не открылась карточка — пробуем по самой подписи
-        for cx, cy in ((x, y - 55), (x, y)):
+        for cx, cy in ((x, y - 55 * sc), (x, y)):
             self.click_at(cx, cy, gray)
             try:
                 (tx, ty, _), _, g2 = self.wait_for("map_track", 3)
@@ -322,6 +341,17 @@ class GlobalShop:
         else:
             pydirectinput.press("m")
         time.sleep(1.5)
+
+    def open_map(self):
+        """Открыть карту. M жмём, только когда карты нет (повторное M её закрывает)."""
+        for _ in range(6):       # M может не сработать, пока мир догружается
+            _, gray = self.snap()
+            if find(gray, self.tpl, "map_return"):
+                return True
+            pydirectinput.press("m")
+            time.sleep(1.5)
+        _, gray = self.snap()
+        return bool(find(gray, self.tpl, "map_return"))
 
     def walk(self):
         """К жёлтому маркеру магазина, пока не появится подсказка «F Global Shop»."""
