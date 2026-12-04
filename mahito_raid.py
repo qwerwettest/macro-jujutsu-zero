@@ -221,6 +221,10 @@ class MahitoRaid(RaidBase):
         self.stage, self.stage_since, self.failed = None, 0.0, False
         self.shop = GlobalShop(self) if args.shop else None
         self.inf = InfiniteRaid(self, self.shop) if self.shop and args.inf else None
+        # пересоздание рейда через главное меню, когда игра сломалась (персонаж без данных, в пустоте)
+        self.recovery = self.inf or InfiniteRaid(self, self.shop or GlobalShop(self))
+        self.fail_streak = 0         # респавнов подряд без единой кнопки рейда
+        self.recovered = False       # уже пересоздавали рейд с последнего пройденного рейда
         self.nav = None              # текущая цель фазы НПС (см. navigate)
         self.rewards = None          # награды этого рейда (считываются на окне Close)
         self.boss_logged = None      # последний залогированный десяток процентов HP босса
@@ -259,8 +263,10 @@ class MahitoRaid(RaidBase):
             return False
         name = self.STAGE_NAMES.get(self.stage, self.stage)
         self.release()
-        self.log(f"этап «{name}» идёт {took:.0f} с — респавн (рейд будет проваленным)")
-        self.notify(f"⚠️ Махито: этап «{name}» завис на {took:.0f} с, делаю респавн", with_screen=True)
+        self.fail_streak += 1
+        self.log(f"этап «{name}» идёт {took:.0f} с — респавн (рейд будет проваленным), подряд {self.fail_streak}")
+        if self.fail_streak == 1:            # дальше не спамим: при поломке это повторяется каждые 2 минуты
+            self.notify(f"⚠️ Махито: этап «{name}» завис на {took:.0f} с, делаю респавн", with_screen=True)
         for key in ("esc", "r", "enter"):
             pydirectinput.press(key)
             time.sleep(0.6)
@@ -268,7 +274,32 @@ class MahitoRaid(RaidBase):
         self.nav = None
         self.phase = self.stage = None
         time.sleep(3)
+        if self.fail_streak >= self.a.fail_streak:
+            self.recover_game()
         return True
+
+    def recover_game(self):
+        """Респавн не помогает уже fail_streak раз подряд, а кнопок рейда нет — игра сломалась
+        (бывает: после Ready персонаж без данных — сила 0, слоты Empty — висит в пустоте).
+        Выходим в главное меню и создаём рейд Махито заново. Не помогло и это — пауза."""
+        self.fail_streak = 0
+        if self.recovered:
+            self.log("рейд не идёт и после пересоздания — пауза (нужно перезайти в игру, потом F8)")
+            self.notify("🛑 Махито: игра сломалась и пересоздание рейда не помогло. "
+                        "Перезайди в игру и нажми F8 (или старт в боте)", with_screen=True)
+            self.running.clear()
+            return
+        self.recovered = True
+        self.log("респавн не помогает — выхожу в главное меню и создаю рейд Махито заново")
+        self.notify("⚠️ Махито: рейд не идёт после нескольких респавнов — пересоздаю его через главное меню",
+                    with_screen=True)
+        ok = self.recovery.back_to_mahito()
+        self.raid_start = None
+        self.failed = False
+        self.last_button = time.time()
+        if not ok:
+            self.log("пересоздать рейд не удалось — пауза (F8, чтобы продолжить)")
+            self.running.clear()
 
     # ---- клавиши движения
 
@@ -285,6 +316,7 @@ class MahitoRaid(RaidBase):
 
     def toggle(self):
         super().toggle()
+        self.fail_streak, self.recovered = 0, False     # после ручного перезахода — с чистого листа
         if not self.running.is_set():
             self.release()
 
@@ -292,6 +324,9 @@ class MahitoRaid(RaidBase):
 
     def on_button(self, hwnd, name, fx, fy, score):
         now = time.time()
+        self.fail_streak = 0                 # кнопки рейда есть — игра живая
+        if name == "next" and not self.failed:
+            self.recovered = False
         if name == "next" and self.raid_start is not None and now >= self.cooldown.get(name, 0):
             if self.failed:
                 # после респавна «Failure»: не считаем рейд пройденным и наград не ждём
@@ -372,7 +407,20 @@ class MahitoRaid(RaidBase):
                    best=None, progress_at=now + a.detour_sec)
         self.log(f"застрял ({dist if dist is not None else '?'} м) — обхожу: "
                  f"{'+'.join(sorted(dk)).upper()} {a.detour_sec:.1f} с")
+        self.save_stuck(dist)
         return dk
+
+    def save_stuck(self, dist):
+        """Снимок экрана, когда застряли (для разбора), — не больше 30 последних."""
+        try:
+            d = BASE / "snaps" / "mahito_stuck"
+            d.mkdir(parents=True, exist_ok=True)
+            img = self.grab(self.hwnd)
+            cv2.imwrite(str(d / f"{datetime.now():%Y%m%d_%H%M%S}_{dist}m.png"), cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+            for old in sorted(d.glob("*.png"))[:-30]:
+                old.unlink()
+        except Exception as e:
+            self.log(f"снимок «застрял» не сохранился: {e}")
 
     def navigate(self, markers):
         now = time.time()
@@ -700,6 +748,8 @@ def main():
     ap.add_argument("--stuck-sec", type=float, default=4.0, help="расстояние до маркера не уменьшается столько секунд — застрял, обходить")
     ap.add_argument("--detour-sec", type=float, default=1.5, help="сколько секунд держать обходную комбинацию клавиш")
     ap.add_argument("--stage-max", type=float, default=120, help="этап рейда дольше стольких секунд — респавн (Esc, R, Enter)")
+    ap.add_argument("--fail-streak", type=int, default=3,
+                    help="после стольких респавнов подряд без кнопок рейда — пересоздать рейд через меню")
     ap.add_argument("--no-shop", dest="shop", action="store_false",
                     help="не ходить в Global Shop за ящиками")
     ap.add_argument("--shop-leave-min", type=int, default=57,

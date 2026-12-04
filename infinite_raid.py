@@ -174,6 +174,11 @@ class InfiniteRaid:
         for name, fn in inf:
             if not self.step(name, fn):
                 break
+        return self.back_to_mahito()
+
+    def back_to_mahito(self):
+        """N → Return Menu → Gamemodes → Raids → Create → Mahito (Normal, Weaken, Hardcore) → Start.
+        True — стоим в лобби Махито."""
         back = [("главное меню", self.to_menu), ("меню рейдов", self.open_raids),
                 ("создать рейд Махито", self.create_mahito), ("лобби Махито", self.lobby_start)]
         for name, fn in back:
