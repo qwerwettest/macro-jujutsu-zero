@@ -659,6 +659,7 @@ class GlobalShop:
         bought = 0
         seen = 0                       # сколько карточек Global Crate было видно (доступных или серых)
         scrolls = 0
+        restocked = None               # когда карточки после рестока появились
         end = time.time() + self.a.shop_buy_sec
         while bought < MAX_CRATES and time.time() < end:
             img, gray = self.snap()
@@ -675,7 +676,11 @@ class GlobalShop:
             seen = max(seen, len(cards))
             avail = [c for c in cards if c[2]]
             if not avail:
-                if not cards and scrolls < 6:
+                if restocked is None:
+                    t = read_timer(img)        # во время «Restocking...» таймера нет и список пуст — крутить рано
+                    if t is not None and t >= 3000:
+                        restocked = time.time()
+                if not cards and scrolls < 6 and restocked and time.time() - restocked > 1.0:
                     # Global Crate не на виду — список товаров прокручивается (справа полоса): вниз, потом обратно
                     self.scroll_list(-4 if scrolls < 3 else 4)
                     scrolls += 1
