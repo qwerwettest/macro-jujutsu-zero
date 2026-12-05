@@ -87,17 +87,27 @@ def load_templates():
         if img is None:
             raise FileNotFoundError(path)
         tpl[name] = img
+        alt = vision.TEMPLATES / f"shop_{name}_alt.png"    # тот же элемент на другом фоне
+        if alt.exists():
+            tpl[name] = [img, cv2.imread(str(alt), cv2.IMREAD_GRAYSCALE)]
     return tpl
 
 
 def find(gray, tpl, name, threshold=THRESHOLD, many=False):
     """Центр(ы) шаблона в координатах окна шириной 1920: (x, y, score) / список таких, или None / []."""
-    t = tpl[name]
+    ts = tpl[name] if isinstance(tpl[name], list) else [tpl[name]]
     x0, y0, x1, y1 = ROI[name] or (0, 0, gray.shape[1], gray.shape[0])
     roi = gray[y0:y1, x0:x1]
-    if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+    best = None
+    for t in ts:                     # несколько вариантов шаблона — берём лучший
+        if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+            continue
+        r = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+        if best is None or r.max() > best[0].max():
+            best = (r, t)
+    if best is None:
         return [] if many else None
-    res = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+    res, t = best
     th, tw = t.shape
     out = []
     for _ in range(4 if many else 1):
@@ -284,7 +294,18 @@ class GlobalShop:
         if hit is None:
             raise StepFailed("после респавна не появилась кнопка Return")
         x, y, _ = hit
-        self.click_at(x, y, gray)
+        # сразу после появления клик по Return может не пройти — жмём, пока кнопка не пропадёт
+        for _ in range(10):
+            self.click_at(x, y, gray)
+            time.sleep(2.0)
+            _, gray = self.snap()
+            if find(gray, self.tpl, "raids_close"):
+                break
+            again = find(gray, self.tpl, "return_top")
+            if not again:
+                break
+            x, y = again[0], again[1]
+            self.m.log("магазин: Return не нажался — жму ещё раз")
         self.close_raids_menu(60)
 
     def close_raids_menu(self, timeout):
