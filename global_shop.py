@@ -42,7 +42,7 @@ ROI = {
     "map_label": None,                      # подпись «Global Shop» на карте
     "map_track": (1500, 780, 1920, 920),    # Track в карточке NPC на карте
     "map_return": (700, 980, 1250, 1080),   # Return внизу карты
-    "marker": (0, 300, 1920, 1000),         # жёлтый маркер магазина (минимап сверху слева не берём)
+    "marker": (0, 300, 1920, 1080),         # жёлтый маркер магазина (минимап сверху слева не берём)
     "prompt": (900, 450, 1600, 750),        # подсказка «F  Global Shop»
     "crate_title": (300, 280, 1650, 380),   # надпись «Global Crate» на карточке
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
@@ -455,6 +455,15 @@ class GlobalShop:
                     time.sleep(0.1)
                     continue
                 lost = 0.0
+                if mk[1] / gray.shape[0] > 0.85:
+                    # маркер прижат к нижнему краю — он позади: разворачиваем камеру, а не идём от него
+                    self.m.release()
+                    self.turn_camera()
+                    turns += 1
+                    if turns % 6 == 1:
+                        self.m.log("магазин: маркер позади — разворачиваю камеру")
+                    next_detour = time.time() + 8
+                    continue
                 x = mk[0] / gray.shape[1]
                 keys = {"w"}
                 if x < 0.42:
