@@ -401,6 +401,8 @@ class InfiniteRaid:
         hard_end = time.time() + max(self.a.inf_circle_sec, 300)
         turns = 0
         inside_since = None
+        recreated = 0
+        created = time.time()          # когда нажали Create (круг появляется не сразу)
         try:
             while time.time() < end:
                 self.shop.check_running()
@@ -416,6 +418,15 @@ class InfiniteRaid:
                     continue
                 inside_since = None
                 c = find_circle(img)
+                if c is None and recreated < 2 and time.time() - created > 6 and find(gray, self.tpl, "prompt"):
+                    # круга нет, а подсказка «F The Honored One» на месте — рейд не создался (Create не сработал)
+                    recreated += 1
+                    self.m.release()
+                    self.m.log("бесконечный рейд: круга нет, рядом подсказка F — создаю рейд ещё раз")
+                    self.create()
+                    created = time.time()
+                    end = max(end, time.time() + self.a.inf_circle_sec)
+                    continue
                 if c is None:
                     self.m.release()
                     turns += 1
