@@ -56,4 +56,4 @@ def tg_send(token, chat_id, text, img=None):
         else:
             requests.post(f"{base}/sendMessage", data={"chat_id": chat_id, "text": text}, timeout=10)
     except Exception as e:
-        print(f"telegram error: {e}")
+        print(f"telegram error: {type(e).__name__}")
