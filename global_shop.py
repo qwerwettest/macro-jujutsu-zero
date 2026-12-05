@@ -424,6 +424,7 @@ class GlobalShop:
         start = time.time()
         end = start + a.shop_walk_max
         last_jump = lost = 0.0
+        turns = 0
         next_detour = start + 8
         try:
             while time.time() < end:
@@ -441,9 +442,15 @@ class GlobalShop:
                 mk = find(gray, self.tpl, "marker")
                 now = time.time()
                 if mk is None:
-                    # маркер не виден: вблизи он пропадает, а сзади — за кадром; чуть назад
+                    # маркер не виден: вблизи он пропадает (чуть назад), а если за кадром — крутим камеру
                     lost = lost or now
-                    if now - lost > 2:
+                    if now - lost > 3.5:
+                        self.m.release()
+                        self.turn_camera()
+                        turns += 1
+                        if turns % 6 == 1:
+                            self.m.log("магазин: маркера не видно — поворачиваю камеру")
+                    elif now - lost > 2:
                         self.m.hold({"s"})
                     time.sleep(0.1)
                     continue
@@ -473,6 +480,22 @@ class GlobalShop:
             raise StepFailed(f"не дошёл до магазина за {a.shop_walk_max:.0f} с")
         finally:
             self.m.release()
+
+    def turn_camera(self):
+        """Повернуть камеру примерно на 60° (правая кнопка + сдвиг мыши), чтобы найти маркер."""
+        try:
+            from winutil import client_rect
+        except ImportError:
+            from raid_macro import client_rect
+        x0, y0, w, h = client_rect(self.m.hwnd)
+        pydirectinput.moveTo(x0 + w // 2, y0 + h // 2)
+        pydirectinput.mouseDown(button="right")
+        time.sleep(0.05)
+        for _ in range(5):
+            pydirectinput.moveRel(60, 0, relative=True)
+            time.sleep(0.02)
+        pydirectinput.mouseUp(button="right")
+        time.sleep(0.4)
 
     # ---- у магазина
 
