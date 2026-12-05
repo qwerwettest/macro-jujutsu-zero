@@ -42,6 +42,7 @@ ROI = {
     "create_tab": (700, 0, 1400, 100),      # вкладка Create в меню Raids
     "mahito": (0, 150, 700, 1080),          # строка Mahito в списке
     "lobby_start": (600, 940, 1350, 1080),  # Start внизу в лобби рейда
+    "return_top": (650, 110, 1270, 250),    # Return сверху по центру в конце рейда («Teleporting to the lobby in N»)
     "normal": (880, 610, 1920, 690),        # сложность Normal (не выбрана)
     "normal_on": (880, 610, 1920, 690),     # сложность Normal (выбрана — белая)
     "modifiers": (450, 970, 950, 1040),     # кнопка Modifiers
@@ -373,16 +374,24 @@ class InfiniteRaid:
         self.m.log(f"бесконечный рейд: {self.last}")
 
     def leave(self):
-        for _ in range(3):
-            _, gray = self.snap()
-            hit = global_shop.find(gray, self.shop.tpl, "lobby_return")   # Return слева
-            if hit:
-                self.click_at(hit[0], hit[1], gray)
-                time.sleep(4)
+        """Выйти из рейда. В конце игра сама показывает Return сверху по центру и через ~30 с
+        телепортирует в лобби; во время боя Return — слева. Жмём то, что есть, и ждём, пока панель рейда пропадёт."""
+        end = time.time() + 60
+        last_click = 0.0
+        while time.time() < end:
+            self.shop.check_running()
             _, gray = self.snap()
             if not find(gray, self.tpl, "panel"):
+                time.sleep(3)                 # телепорт в мир, прогрузка
                 return
-        raise StepFailed("не вышел из рейда (Return слева)")
+            if time.time() - last_click > 4:
+                hit = (find(gray, self.tpl, "return_top")
+                       or global_shop.find(gray, self.shop.tpl, "lobby_return"))
+                if hit:
+                    self.click_at(hit[0], hit[1], gray)
+                    last_click = time.time()
+            time.sleep(0.5)
+        raise StepFailed("не вышел из рейда за 60 с (Return)")
 
     # ---- обратно в Махито
 
@@ -393,8 +402,7 @@ class InfiniteRaid:
                 self.click_wait("return_menu", 4, pause=1.0)
                 break
             except StepFailed:
-                pydirectinput.press("esc")
-                time.sleep(0.5)
+                time.sleep(1)                 # мир ещё грузится; Esc не жмём — откроет меню Roblox
         else:
             raise StepFailed("меню N / Return Menu не появилось")
         end = time.time() + 40
