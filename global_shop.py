@@ -48,7 +48,9 @@ ROI = {
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
     "shop_header": (150, 0, 600, 70),       # «Event Shop» — меню магазина открыто
     "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
+    "tp_button": (1450, 780, 1920, 940),    # Teleport в карточке точки телепорта на карте
 }
+TP_ICON_DY = 49.5       # значок Jujutsu Tech над подписью (при масштабе шаблона 1.0)
 THRESHOLD = 0.8
 CRATE_BRIGHT = 200      # надпись доступного ящика белая (255), распроданного — серая (~130)
 PRICE_DY = 85           # кнопка цены под надписью карточки
@@ -81,6 +83,9 @@ def load_templates():
     extra = vision.TEMPLATES / "shop_map_label2.png"     # подпись Global Shop при другом зуме карты
     if extra.exists():
         tpl["map_label2"] = cv2.imread(str(extra), cv2.IMREAD_GRAYSCALE)
+    tp = vision.TEMPLATES / "shop_tp_label.png"          # подпись точки телепорта Jujutsu Tech у магазина
+    if tp.exists():
+        tpl["tp_label"] = cv2.imread(str(tp), cv2.IMREAD_GRAYSCALE)
     for name in ROI:
         path = vision.TEMPLATES / f"shop_{name}.png"
         img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
@@ -366,12 +371,13 @@ class GlobalShop:
         time.sleep(4)            # мир прогружается
 
     def track(self):
-        # метка Global Shop сохраняется между заходами: если жёлтый маркер уже на экране — карта не нужна
         time.sleep(1)
-        _, gray = self.snap()
-        if find(gray, self.tpl, "marker"):
-            self.m.log("магазин: метка уже стоит — иду")
-            return
+        if "tp_label" not in self.tpl:
+            # без телепорта: метка Global Shop сохраняется между заходами — если маркер уже виден, карта не нужна
+            _, gray = self.snap()
+            if find(gray, self.tpl, "marker"):
+                self.m.log("магазин: метка уже стоит — иду")
+                return
         if not self.open_map():
             raise StepFailed("карта не открылась (M)")
         time.sleep(0.8)          # карта доезжает
@@ -397,15 +403,42 @@ class GlobalShop:
         if not tracked:
             # кнопки Track нет — скорее всего, магазин уже отслеживается (кнопка выглядит иначе)
             self.save_snap("map")
-            self.m.log("магазин: кнопки Track не видно — похоже, метка уже стоит, закрываю карту")
+            self.m.log("магазин: кнопки Track не видно — похоже, метка уже стоит")
         time.sleep(0.5)
+        teleported = self.teleport_near()
         _, gray = self.snap()
         ret = find(gray, self.tpl, "map_return")
         if ret:
             self.click_at(ret[0], ret[1], gray)
-        else:
+        elif not teleported:
             pydirectinput.press("m")
         time.sleep(1.5)
+
+    def teleport_near(self):
+        """Точка телепорта Jujutsu Tech рядом с магазином: после главного меню персонаж появляется
+        в разных местах, а отсюда дорога к магазину всегда одна. True — телепортировались."""
+        if "tp_label" not in self.tpl:
+            return False
+        _, gray = self.snap()
+        hit = find_map(gray, [self.tpl["tp_label"]])
+        if hit is None:
+            p = self.save_snap("tp_map")
+            self.m.log(f"магазин: на карте нет Jujutsu Tech — иду без телепорта (снимок {p.name})")
+            return False
+        x, y, score, sc = hit
+        for cx, cy in ((x, y - TP_ICON_DY * sc), (x, y)):
+            self.click_at(cx, cy, gray)
+            try:
+                (tx, ty, _), _, g2 = self.wait_for("tp_button", 3)
+            except StepFailed:
+                continue
+            self.click_at(tx, ty, g2)
+            self.m.log(f"магазин: телепорт к Jujutsu Tech ({score:.2f})")
+            time.sleep(4)            # полёт и приземление
+            return True
+        p = self.save_snap("tp_card")
+        self.m.log(f"магазин: у Jujutsu Tech нет кнопки Teleport — иду без телепорта (снимок {p.name})")
+        return False
 
     def open_map(self):
         """Открыть карту. M жмём, только когда карты нет (повторное M её закрывает)."""
@@ -565,6 +598,7 @@ class GlobalShop:
             time.sleep(0.1)
         self.m.log("магазин: ресток — ищу Global Crate")
         self.state = "ресток, покупаю"
+        self.save_snap("menu")           # как выглядел магазин в момент рестока
         clicks = self.buy_crates()
         time.sleep(1.5)
         img, _ = self.snap()
