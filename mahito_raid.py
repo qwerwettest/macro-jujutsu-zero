@@ -267,9 +267,7 @@ class MahitoRaid(RaidBase):
         self.log(f"этап «{name}» идёт {took:.0f} с — респавн (рейд будет проваленным), подряд {self.fail_streak}")
         if self.fail_streak == 1:            # дальше не спамим: при поломке это повторяется каждые 2 минуты
             self.notify(f"⚠️ Махито: этап «{name}» завис на {took:.0f} с, делаю респавн", with_screen=True)
-        for key in ("esc", "r", "enter"):
-            pydirectinput.press(key)
-            time.sleep(0.6)
+        self.recovery.shop.respawn()
         self.failed = True
         self.nav = None
         self.phase = self.stage = None

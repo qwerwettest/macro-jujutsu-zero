@@ -47,6 +47,7 @@ ROI = {
     "crate_title": (300, 280, 1650, 380),   # надпись «Global Crate» на карточке
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
     "shop_header": (150, 0, 600, 70),       # «Event Shop» — меню магазина открыто
+    "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
 }
 THRESHOLD = 0.8
 CRATE_BRIGHT = 200      # надпись доступного ящика белая (255), распроданного — серая (~130)
@@ -279,20 +280,15 @@ class GlobalShop:
 
         hit = None
         for attempt in range(3):
-            # респавн; если после него висит какое-то окно (меню Esc не закрылось и т.п.) —
-            # Esc, чтобы его закрыть, и респавн ещё раз
-            for key in ("esc", "r", "enter"):
-                pydirectinput.press(key)
-                time.sleep(0.6)
+            self.respawn()
             time.sleep(2)
             try:
                 hit, _, gray = self.wait_for("return_top", 15, also={"next": click_next})
                 break
             except StepFailed:
                 self.save_snap("respawn")
-                self.m.log(f"магазин: после респавна нет Return (попытка {attempt + 1}) — Esc и ещё раз")
-                pydirectinput.press("esc")
-                time.sleep(1)
+                self.m.log(f"магазин: после респавна нет Return (попытка {attempt + 1}) — ещё раз")
+                self.close_rbx_menu()
         if hit is None:
             raise StepFailed("после респавна не появилась кнопка Return")
         x, y, _ = hit
@@ -300,6 +296,33 @@ class GlobalShop:
         (x, y, _), _, gray = self.wait_for("raids_close", 60)
         time.sleep(0.5)
         self.click_at(x, y, gray)
+
+    def respawn(self):
+        """Респавн: Esc → кнопка Respawn в меню Roblox → Enter (подтверждение).
+        Клавиша R в меню срабатывает не всегда, поэтому кнопку ищем и кликаем."""
+        self.m.release()
+        pydirectinput.press("esc")
+        try:
+            (x, y, _), _, gray = self.wait_for("rbx_respawn", 3, every=0.2)
+        except StepFailed:
+            self.m.log("респавн: меню Roblox не открылось — жму R, Enter вслепую")
+            for key in ("r", "enter"):
+                pydirectinput.press(key)
+                time.sleep(0.6)
+            return False
+        self.click_at(x, y, gray)
+        time.sleep(0.8)
+        pydirectinput.press("enter")
+        time.sleep(0.8)
+        self.close_rbx_menu()
+        return True
+
+    def close_rbx_menu(self):
+        """Меню Roblox (Esc) осталось открытым — закрыть."""
+        _, gray = self.snap()
+        if find(gray, self.tpl, "rbx_respawn"):
+            pydirectinput.press("esc")
+            time.sleep(0.6)
 
     def to_world(self):
         _, gray = self.snap()

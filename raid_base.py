@@ -112,7 +112,7 @@ class RaidBase:
                 else:
                     requests.post(hook, json={"content": text}, timeout=10)
             except Exception as e:
-                self.log(f"discord webhook error: {e}")
+                self.log(f"discord webhook error: {type(e).__name__}")  # без URL: в нём токен
         tg = self.notify_cfg.get("telegram", {})
         if tg.get("bot_token") and tg.get("allowed_chat_id"):
             tg_send(tg["bot_token"], tg["allowed_chat_id"], text, img)
