@@ -42,6 +42,7 @@ import pydirectinput
 import digits
 import tgbot
 import vision
+import global_shop
 from global_shop import GlobalShop
 from infinite_raid import InfiniteRaid
 from winutil import find_window, user32
@@ -640,6 +641,14 @@ class MahitoRaid(RaidBase):
             except Exception as e:
                 self.log(f"ошибка снимка экрана: {e}")
                 time.sleep(1)
+                continue
+
+            # открыто меню Roblox (Esc) — персонаж не двигается, ничего не работает; закрыть
+            if global_shop.find(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), self.recovery.shop.tpl, "rbx_respawn"):
+                self.release()
+                self.log("открыто меню Roblox — закрываю (Esc)")
+                pydirectinput.press("esc")
+                time.sleep(0.8)
                 continue
 
             if found:
