@@ -170,6 +170,12 @@ class InfiniteRaid:
 
     def run(self):
         """Бесконечный рейд (если открыт), потом обратно в Махито. True — стоим в лобби Махито."""
+        from datetime import datetime
+        if datetime.now().minute >= 50:      # рейд открывается в :00 — пришли раньше, ждём
+            self.m.log("бесконечный рейд: жду открытия в :00")
+            while datetime.now().minute >= 50:
+                self.shop.check_running()
+                time.sleep(1)
         inf = [("закрыть магазин", self.close_shop), ("телепорт к The Honored One", self.teleport),
                ("создать рейд", self.create), ("круг ожидания", self.circle),
                ("бой", self.fight), ("выход из рейда", self.leave)]

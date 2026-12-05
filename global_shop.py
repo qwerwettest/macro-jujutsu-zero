@@ -456,7 +456,7 @@ class GlobalShop:
         a = self.a
         start = time.time()
         end = start + a.shop_walk_max
-        last_jump = lost = 0.0
+        last_jump = lost = last_f = 0.0
         turns = 0
         next_detour = start + 8
         try:
@@ -477,12 +477,36 @@ class GlobalShop:
                 if mk is None:
                     # маркер не виден: вблизи он пропадает (чуть назад), а если за кадром — крутим камеру
                     lost = lost or now
+                    if now - last_f > 3:
+                        # вблизи подсказка F бывает не видна (другой игрок у NPC, ракурс) — жмём F вслепую:
+                        # F — диалог продавца, ещё F — Yes
+                        last_f = now
+                        self.m.release()
+                        pydirectinput.press("f")
+                        time.sleep(1.0)
+                        pydirectinput.press("f")
+                        time.sleep(1.5)
+                        _, g2 = self.snap()
+                        if find(g2, self.tpl, "shop_header"):
+                            self.m.log("магазин: меню открылось по F без подсказки")
+                            return
                     if now - lost > 3.5:
+                        # маркер пропал (вблизи он скрывается) — короткая спираль: поворот камеры и шаг,
+                        # пока не появится маркер или подсказка F
                         self.m.release()
                         self.turn_camera()
                         turns += 1
                         if turns % 6 == 1:
-                            self.m.log("магазин: маркера не видно — поворачиваю камеру")
+                            self.m.log("магазин: маркера не видно — ищу вокруг (поворот + шаг)")
+                        step = min(0.4 + 0.15 * turns, 1.5)
+                        self.m.hold({"w"})
+                        stop = time.time() + step
+                        while time.time() < stop:
+                            _, g2 = self.snap()
+                            if find(g2, self.tpl, "prompt") or find(g2, self.tpl, "marker"):
+                                break
+                            time.sleep(0.05)
+                        self.m.release()
                     elif now - lost > 2:
                         self.m.hold({"s"})
                     time.sleep(0.1)
@@ -577,6 +601,7 @@ class GlobalShop:
         if not self.open_menu():
             self.fail("меню магазина", "не открылось (F) — персонаж отошёл от магазина?")
             self.done_hour = target
+            self.just_bought = True      # покупки не было, но час закрыт — дальше бесконечный рейд / Махито
             return
         owned_before = None
         # ждём, пока таймер дойдёт до нуля (или перескочит на ~59:xx — ресток уже был)
