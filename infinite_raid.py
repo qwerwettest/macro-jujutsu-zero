@@ -55,7 +55,7 @@ ROI = {
 }
 # шаблоны, для которых пока нет скриншотов: если файла нет — шаг падает с просьбой прислать скрин
 OPTIONAL = {
-    "confirm": None,                        # Confirm после Return Menu (обычно его нет)
+    "confirm": (550, 520, 1370, 720),       # Confirm в окне «go back to the Main Menu?» (в мире)
 }
 THRESHOLD = 0.8
 DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
@@ -80,7 +80,7 @@ def find(gray, tpl, name, threshold=THRESHOLD):
     if name not in tpl:
         return None
     t = tpl[name]
-    x0, y0, x1, y1 = ROI.get(name) or (0, 0, gray.shape[1], gray.shape[0])
+    x0, y0, x1, y1 = ROI.get(name) or OPTIONAL.get(name) or (0, 0, gray.shape[1], gray.shape[0])
     roi = gray[y0:y1, x0:x1]
     if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
         return None
@@ -255,6 +255,8 @@ class InfiniteRaid:
         self.m.log(f"бесконечный рейд: «The Honored One» на карте ({x:.0f},{y:.0f}) совпадение {score:.2f}")
         for cx, cy in ((x, y - 50 * sc), (x, y)):   # значок над подписью, потом сама подпись
             self.click_at(cx, cy, gray)
+            time.sleep(0.8)
+            self.shop.save_snap("inf_tp")      # что выбрано перед Teleport (для разбора промахов)
             try:
                 self.click_wait("teleport", 3, pause=0.5)
                 break
@@ -431,8 +433,8 @@ class InfiniteRaid:
 
     def open_raids(self):
         self.click_wait("gamemodes", 30, pause=1.0)
-        self.click_wait("gm_raids", 6, pause=1.5)
-        self.click_wait("create_tab", 10, pause=1.0)
+        self.click_wait("gm_raids", 15, pause=1.5)
+        self.click_wait("create_tab", 30, pause=1.0)     # меню рейдов грузится долго (бывает >10 с)
 
     def create_mahito(self):
         self.click_wait("mahito", 6, pause=1.0)
