@@ -56,6 +56,7 @@ ROI = {
 # шаблоны, для которых пока нет скриншотов: если файла нет — шаг падает с просьбой прислать скрин
 OPTIONAL = {
     "confirm": (550, 520, 1370, 720),       # Confirm в окне «go back to the Main Menu?» (в мире)
+    "players": (0, 150, 1920, 900),          # «N/5 Players» под отсчётом (ищется в нескольких масштабах)
 }
 THRESHOLD = 0.8
 DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
@@ -88,6 +89,30 @@ def find(gray, tpl, name, threshold=THRESHOLD):
     if s < threshold:
         return None
     return x0 + mx + t.shape[1] / 2, y0 + my + t.shape[0] / 2, s
+
+
+TEXT_SCALES = (0.5, 0.65, 0.8, 1.0, 1.25, 1.5, 1.8, 2.2)
+
+
+def starting_text(gray, tpl):
+    """Надпись «Starting in N seconds / N/5 Players» (стоим в круге, идёт отсчёт).
+
+    Надпись пульсирует: бывает вдвое крупнее шаблона и уезжает за край, поэтому ищем
+    «Starting in» и «Players» в нескольких масштабах по уменьшенному вдвое снимку."""
+    if find(gray, tpl, "starting", 0.7):
+        return True
+    small = cv2.resize(gray[150:900], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    for name in ("starting", "players"):
+        t = tpl.get(name)
+        if t is None:
+            continue
+        for sc in TEXT_SCALES:
+            tt = cv2.resize(t, None, fx=sc / 2, fy=sc / 2, interpolation=cv2.INTER_AREA)
+            if tt.shape[0] > small.shape[0] or tt.shape[1] > small.shape[1]:
+                continue
+            if cv2.minMaxLoc(cv2.matchTemplate(small, tt, cv2.TM_CCOEFF_NORMED))[1] >= 0.7:
+                return True
+    return False
 
 
 def find_circle(img):
@@ -345,6 +370,7 @@ class InfiniteRaid:
     def circle(self):
         """Дойти до голубого круга и стоять в нём, пока рейд не начнётся."""
         end = time.time() + self.a.inf_circle_sec
+        hard_end = time.time() + max(self.a.inf_circle_sec, 300)
         turns = 0
         inside_since = None
         try:
@@ -353,9 +379,11 @@ class InfiniteRaid:
                 img, gray = self.snap()
                 if find(gray, self.tpl, "panel"):
                     return                           # рейд начался
-                if find(gray, self.tpl, "starting", 0.7):
+                if starting_text(gray, self.tpl):
                     self.m.release()                 # стоим в круге, идёт отсчёт
                     inside_since = inside_since or time.time()
+                    # отсчёт идёт — не бросать круг по таймауту (но не дольше 5 минут всего)
+                    end = min(max(end, time.time() + 30), hard_end)
                     time.sleep(0.3)
                     continue
                 inside_since = None
