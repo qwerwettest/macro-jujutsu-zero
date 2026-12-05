@@ -48,8 +48,8 @@ ROI = {
     "normal_on": (880, 610, 1920, 690),     # сложность Normal (выбрана — белая)
     "modifiers": (450, 970, 950, 1040),     # кнопка Modifiers
     "modifiers2": (450, 970, 950, 1040),    # она же, когда за ней другой фон
-    "weaker": (790, 920, 1130, 1070),       # Weaken в окошке модификаторов
-    "hardcore": (790, 920, 1130, 1070),     # Hardcore там же
+    "weaker": (550, 880, 1250, 1080),       # Weaken в окошке модификаторов
+    "hardcore": (550, 880, 1250, 1080),     # Hardcore там же
     "hdr_weaken": (740, 230, 1850, 290),    # красное «Weaken» в строке над описанием — включён
     "hdr_hardcore": (740, 230, 1850, 290),  # красное «Hardcore» — включён
 }
@@ -447,23 +447,35 @@ class InfiniteRaid:
             time.sleep(0.8)
         else:
             raise StepFailed("не выбралась сложность Normal")
-        # модификаторы Weaken и Hardcore (переключатели: жмём, только пока не включён)
+        # модификаторы Weaken и Hardcore (переключатели: жмём, только пока не включён).
+        # Кнопка Modifiers тоже переключатель и окошко открывает не сразу — после клика ждём его, а не жмём снова.
         for item, hdr in (("weaker", "hdr_weaken"), ("hardcore", "hdr_hardcore")):
-            for _ in range(4):
+            for _ in range(5):
                 _, gray = self.snap()
                 if find(gray, self.tpl, hdr):
                     break
                 hit = find(gray, self.tpl, item)
                 if hit is None:                  # окошко модификаторов закрыто — открыть
                     # кнопка полупрозрачная, шаблон может не совпасть — тогда по её месту
-                    hit = (find(gray, self.tpl, "modifiers") or find(gray, self.tpl, "modifiers2")
+                    btn = (find(gray, self.tpl, "modifiers") or find(gray, self.tpl, "modifiers2")
                            or (710, 1004, 0))
-                    self.click_at(hit[0], hit[1], gray)
-                    time.sleep(0.8)
-                    continue
+                    self.click_at(btn[0], btn[1], gray)
+                    end = time.time() + 3
+                    while time.time() < end and hit is None:
+                        time.sleep(0.3)
+                        _, gray = self.snap()
+                        hit = find(gray, self.tpl, item, 0.7)
+                    if hit is None:
+                        continue
                 self.click_at(hit[0], hit[1], gray)
-                time.sleep(0.8)
+                end = time.time() + 2               # ждём, пока слово появится в строке над описанием
+                while time.time() < end:
+                    time.sleep(0.3)
+                    _, gray = self.snap()
+                    if find(gray, self.tpl, hdr):
+                        break
             else:
+                self.shop.save_snap(f"mod_{item}")
                 raise StepFailed(f"не включился модификатор {item}")
         # Create: первый клик может только закрыть окошко модификаторов — жмём, пока не пропадёт
         for _ in range(4):
