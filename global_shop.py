@@ -433,7 +433,10 @@ class GlobalShop:
                     self.m.release()
                     time.sleep(0.3)
                     pydirectinput.press("f")
-                    self.wait_for("shop_header", 5)
+                    time.sleep(1.5)
+                    # первое F открывает диалог NPC («see the Global Shop?» Yes/Leave), F ещё раз — Yes
+                    if not self.open_menu():
+                        raise StepFailed("меню магазина не открылось после диалога NPC")
                     return
                 mk = find(gray, self.tpl, "marker")
                 now = time.time()
@@ -549,6 +552,7 @@ class GlobalShop:
     def buy_crates(self):
         """Скупка: доступные карточки Global Crate → цена → Confirm. Возвращает, сколько куплено."""
         bought = 0
+        seen = 0                       # сколько карточек Global Crate было видно (доступных или серых)
         end = time.time() + self.a.shop_buy_sec
         while bought < MAX_CRATES and time.time() < end:
             img, gray = self.snap()
@@ -561,13 +565,18 @@ class GlobalShop:
                 bought += 1
                 time.sleep(0.4)
                 continue
-            avail = [c for c in crates(gray, self.tpl) if c[2]]
+            cards = crates(gray, self.tpl)
+            seen = max(seen, len(cards))
+            avail = [c for c in cards if c[2]]
             if not avail:
                 time.sleep(0.15)
                 continue
             x, y, _ = avail[0]
             self.click_at(x, y + PRICE_DY, gray)
             time.sleep(0.25)
+        if bought == 0:                # ничего не купили — что было на экране (нет в продаже / серые / не нашёл)
+            p = self.save_snap("no_crate")
+            self.m.log(f"магазин: ящик не купился, карточек Global Crate было видно: {seen} (снимок {p.name})")
         return bought
 
     def status(self):
