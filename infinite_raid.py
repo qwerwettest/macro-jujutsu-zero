@@ -27,6 +27,10 @@ import vision
 import global_shop
 from global_shop import StepFailed
 
+
+class AlreadyDone(StepFailed):
+    """Игра не даёт создать рейд: «1 Infinite Raid per interval» — в этот час уже был."""
+
 # шаблон: область поиска (x0, y0, x1, y1) в пикселях окна шириной 1920 (None — весь экран)
 ROI = {
     "map_label": None,                      # подпись «The Honored One» на карте
@@ -56,6 +60,8 @@ ROI = {
 # шаблоны, для которых пока нет скриншотов: если файла нет — шаг падает с просьбой прислать скрин
 OPTIONAL = {
     "confirm": (550, 520, 1370, 720),       # Confirm в окне «go back to the Main Menu?» (в мире)
+    "cannot": (600, 380, 1320, 470),         # окно «Cannot Create» (уже был в бесконечном рейде в этот час)
+    "okay": (700, 560, 1220, 690),           # ✓ Okay в этом окне
     "players": (0, 150, 1920, 900),          # «N/5 Players» под отсчётом (ищется в нескольких масштабах)
 }
 THRESHOLD = 0.8
@@ -228,6 +234,11 @@ class InfiniteRaid:
         try:
             fn()
             return True
+        except AlreadyDone as e:
+            self.m.release()
+            self.m.log(f"{prefix}: {e} — пропускаю")
+            self.last = f"{time.strftime('%H:%M')} пропущен: {e}"
+            return False
         except StepFailed as e:
             self.m.release()
             self.shop.fail(f"{prefix}: {name}", e)
@@ -354,6 +365,22 @@ class InfiniteRaid:
         else:
             raise StepFailed("меню Infinite Raids не открылось или рейд «The Honored One» закрыт")
         self.click_wait("create", 4, pause=1.0)
+        end = time.time() + 2.5
+        while time.time() < end:
+            _, gray = self.snap()
+            if find(gray, self.tpl, "cannot"):
+                ok = find(gray, self.tpl, "okay")
+                if ok:
+                    self.click_at(ok[0], ok[1], gray)
+                    time.sleep(0.8)
+                _, gray = self.snap()
+                if global_shop.find(gray, self.shop.tpl, "raids_close"):
+                    try:
+                        self.shop.close_raids_menu(3)
+                    except StepFailed:
+                        pass
+                raise AlreadyDone("в этом интервале бесконечный рейд уже был (Cannot Create)")
+            time.sleep(0.3)
 
     def look_around(self):
         """Повернуть камеру (правая кнопка + сдвиг мыши)."""
