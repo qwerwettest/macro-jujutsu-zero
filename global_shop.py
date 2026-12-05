@@ -258,6 +258,15 @@ class GlobalShop:
 
     def leave_raid(self):
         self.m.release()
+        # быстрый путь: N → Return Menu → сразу главное меню (респавн в первые секунды рейда игра не принимает)
+        rec = getattr(self.m, "recovery", None)
+        if rec is not None:
+            try:
+                rec.to_menu()
+                return
+            except StepFailed as e:
+                self.save_snap("n_menu")
+                self.m.log(f"магазин: через меню N не вышло ({e}) — пробую респавном")
         from raid_base import find_button   # Next на итогах «Failure»
 
         def click_next(img, gray):
@@ -293,8 +302,10 @@ class GlobalShop:
         self.click_at(x, y, gray)
 
     def to_world(self):
-        (x, y, _), _, gray = self.wait_for("lobby_return", 20)
-        self.click_at(x, y, gray)
+        _, gray = self.snap()
+        if not find(gray, self.tpl, "menu_start"):      # пришли через респавн — сначала из лобби
+            (x, y, _), _, gray = self.wait_for("lobby_return", 20)
+            self.click_at(x, y, gray)
         (x, y, _), _, gray = self.wait_for("menu_start", 60)
         time.sleep(0.5)
         self.click_at(x, y, gray)
