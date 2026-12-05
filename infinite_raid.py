@@ -37,6 +37,7 @@ ROI = {
     "starting": (500, 250, 1500, 550),      # «Starting in N seconds» — стоим в круге
     "panel": (0, 330, 450, 460),            # «Infinite Raid (Rank N)» — рейд идёт
     "return_menu": (300, 600, 1600, 950),   # Return Menu в меню N
+    "return_menu2": (300, 600, 1600, 950),  # то же (вырезан из скрина другого масштаба)
     "gamemodes": (0, 480, 900, 620),        # Gamemodes в главном меню
     "gm_raids": (400, 400, 1500, 650),      # Raids в окне Gamemodes
     "create_tab": (700, 0, 1400, 100),      # вкладка Create в меню Raids
@@ -397,12 +398,21 @@ class InfiniteRaid:
 
     def to_menu(self):
         for _ in range(3):
-            pydirectinput.press("n")
-            try:
-                self.click_wait("return_menu", 4, pause=1.0)
+            # N переключает меню (открыть/закрыть) и открывает его не сразу — жмём, только если меню не видно
+            _, gray = self.snap()
+            if not (find(gray, self.tpl, "return_menu") or find(gray, self.tpl, "return_menu2")):
+                pydirectinput.press("n")
+            hit = None
+            end = time.time() + 8
+            while time.time() < end and not hit:
+                time.sleep(0.4)
+                _, gray = self.snap()
+                hit = find(gray, self.tpl, "return_menu") or find(gray, self.tpl, "return_menu2")
+            if hit:
+                self.click_at(hit[0], hit[1], gray)
+                time.sleep(1.0)
                 break
-            except StepFailed:
-                time.sleep(1)                 # мир ещё грузится; Esc не жмём — откроет меню Roblox
+            time.sleep(1)                     # мир ещё грузится; Esc не жмём — откроет меню Roblox
         else:
             raise StepFailed("меню N / Return Menu не появилось")
         end = time.time() + 40

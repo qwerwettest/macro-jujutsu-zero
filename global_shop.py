@@ -259,15 +259,7 @@ class GlobalShop:
 
     def leave_raid(self):
         self.m.release()
-        # быстрый путь: N → Return Menu → сразу главное меню (респавн в первые секунды рейда игра не принимает)
-        rec = getattr(self.m, "recovery", None)
-        if rec is not None:
-            try:
-                rec.to_menu()
-                return
-            except StepFailed as e:
-                self.save_snap("n_menu")
-                self.m.log(f"магазин: через меню N не вышло ({e}) — пробую респавном")
+        # (N → Return Menu в рейде не работает — только респавн)
         from raid_base import find_button   # Next на итогах «Failure»
 
         def click_next(img, gray):
@@ -293,9 +285,22 @@ class GlobalShop:
             raise StepFailed("после респавна не появилась кнопка Return")
         x, y, _ = hit
         self.click_at(x, y, gray)
-        (x, y, _), _, gray = self.wait_for("raids_close", 60)
-        time.sleep(0.5)
-        self.click_at(x, y, gray)
+        self.close_raids_menu(60)
+
+    def close_raids_menu(self, timeout):
+        """Меню Raids/Join после выхода из рейда: крестик. Сразу после загрузки клик может не пройти —
+        жмём, пока меню не закроется."""
+        (x, y, _), _, gray = self.wait_for("raids_close", timeout)
+        for _ in range(8):
+            time.sleep(1.0)
+            self.click_at(x, y, gray)
+            time.sleep(1.0)
+            _, gray = self.snap()
+            hit = find(gray, self.tpl, "raids_close")
+            if not hit:
+                return
+            x, y = hit[0], hit[1]
+        raise StepFailed("меню Raids не закрывается крестиком")
 
     def respawn(self):
         """Респавн: Esc → кнопка Respawn в меню Roblox → Enter (подтверждение).
@@ -327,7 +332,12 @@ class GlobalShop:
     def to_world(self):
         _, gray = self.snap()
         if not find(gray, self.tpl, "menu_start"):      # пришли через респавн — сначала из лобби
-            (x, y, _), _, gray = self.wait_for("lobby_return", 20)
+            def reclose(img, g):                       # меню Raids открылось снова — закрыть
+                if find(g, self.tpl, "raids_close"):
+                    self.close_raids_menu(1)
+                    return True
+                return False
+            (x, y, _), _, gray = self.wait_for("lobby_return", 30, also={"raids": reclose})
             self.click_at(x, y, gray)
         (x, y, _), _, gray = self.wait_for("menu_start", 60)
         time.sleep(0.5)
