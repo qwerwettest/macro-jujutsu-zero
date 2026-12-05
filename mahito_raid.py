@@ -627,9 +627,14 @@ class MahitoRaid(RaidBase):
                             # пауза, уведомление уже ушло; продолжить — F8 или кнопка в боте
                             self.shop.done_hour = self.shop.target()
                             # не стоим весь час: обратно в Махито через главное меню (из мира/лобби это работает)
-                            self.log("магазин не удался — возвращаюсь в Махито")
                             self.shop.at_shop = False
-                            ok = self.recovery.back_to_mahito()
+                            if self.inf and self.inf.ready() and datetime.now().minute < 12:
+                                # бесконечный рейд открыт с :00 на 15 минут — идём и без покупки
+                                self.log("магазин не удался — иду в бесконечный рейд, потом в Махито")
+                                ok = self.inf.run()
+                            else:
+                                self.log("магазин не удался — возвращаюсь в Махито")
+                                ok = self.recovery.back_to_mahito()
                             self.last_button = time.time()
                             self.raid_start = self.lobby_since = None
                             if not ok:

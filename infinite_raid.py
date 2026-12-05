@@ -270,7 +270,47 @@ class InfiniteRaid:
         ret = global_shop.find(gray, self.shop.tpl, "map_return")
         if ret:
             self.click_at(ret[0], ret[1], gray)
-        self.wait_for("prompt", 12)
+        try:
+            self.wait_for("prompt", 8)
+        except StepFailed:
+            self.search_prompt()
+
+    def search_prompt(self):
+        """Подсказки F после телепорта нет — походить вокруг: шаг вперёд, поворот камеры,
+        шаги всё длиннее (раскручивающаяся спираль). Подсказка появилась — стоим."""
+        p = self.shop.save_snap("inf_landing")
+        self.m.log(f"бесконечный рейд: подсказки F нет — ищу вокруг (снимок {p.name})")
+        end = time.time() + 60
+        step = 0.6
+        try:
+            while time.time() < end:
+                self.shop.check_running()
+                self.m.hold({"w"})
+                stop = time.time() + step
+                while time.time() < stop:
+                    _, gray = self.snap()
+                    if find(gray, self.tpl, "prompt"):
+                        self.m.release()
+                        time.sleep(0.3)
+                        _, gray = self.snap()
+                        if not find(gray, self.tpl, "prompt"):   # проскочили по инерции — чуть назад
+                            self.m.hold({"s"})
+                            time.sleep(0.3)
+                            self.m.release()
+                            time.sleep(0.3)
+                            _, gray = self.snap()
+                        if find(gray, self.tpl, "prompt"):
+                            self.m.log("бесконечный рейд: подсказка F найдена")
+                            return
+                        self.m.hold({"w"})
+                    time.sleep(0.05)
+                self.m.release()
+                self.look_around()          # поворот камеры — следующий шаг в другую сторону
+                step = min(step + 0.25, 2.5)
+        finally:
+            self.m.release()
+        p = self.shop.save_snap("inf_search")
+        raise StepFailed(f"подсказка F рядом с телепортом не нашлась (снимок {p.name})")
 
     def create(self):
         for _ in range(3):
