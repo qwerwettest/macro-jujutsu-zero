@@ -460,9 +460,14 @@ class GlobalShop:
         turns = 0
         retp = 0                       # сколько раз телепортировались заново (застрял / упал в канал)
         next_detour = start + 8
+        for_restock = datetime.now().minute >= 50     # идём к рестоку :00 (а не ручной прогон)
         try:
             while time.time() < end:
                 self.check_running()
+                n = datetime.now()
+                if for_restock and n.minute < 50 and (n.minute > 0 or n.second > 40):
+                    # ресток прошёл, Global Crate раскупают за секунды — дальше идти незачем
+                    raise StepFailed("ресток уже прошёл — в магазин поздно")
                 img, gray = self.snap()
                 if find(gray, self.tpl, "prompt"):
                     self.m.release()
