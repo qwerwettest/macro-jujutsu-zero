@@ -458,6 +458,7 @@ class GlobalShop:
         end = start + a.shop_walk_max
         last_jump = lost = last_f = 0.0
         turns = 0
+        retp = 0                       # сколько раз телепортировались заново (застрял / упал в канал)
         next_detour = start + 8
         try:
             while time.time() < end:
@@ -490,6 +491,28 @@ class GlobalShop:
                         if find(g2, self.tpl, "shop_header"):
                             self.m.log("магазин: меню открылось по F без подсказки")
                             return
+                    if now - lost > 20 and retp < 2:
+                        # маркера давно нет — застрял (например, упал в канал у точки телепорта):
+                        # телепорт к Jujutsu Tech заново и дорога сначала
+                        retp += 1
+                        self.m.release()
+                        self.m.log(f"магазин: маркера нет {now - lost:.0f} с — телепорт к Jujutsu Tech заново")
+                        if self.open_map():
+                            time.sleep(0.8)
+                            tp = self.teleport_near()
+                            _, g2 = self.snap()
+                            ret = find(g2, self.tpl, "map_return")
+                            if ret:
+                                self.click_at(ret[0], ret[1], g2)
+                            elif not tp:
+                                pydirectinput.press("m")
+                            time.sleep(1.5)
+                            if tp:
+                                end = max(end, time.time() + 40)
+                        lost = 0.0
+                        turns = 0
+                        next_detour = time.time() + 8
+                        continue
                     if now - lost > 3.5:
                         # маркер пропал (вблизи он скрывается) — короткая спираль: поворот камеры и шаг,
                         # пока не появится маркер или подсказка F
