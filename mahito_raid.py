@@ -628,8 +628,11 @@ class MahitoRaid(RaidBase):
                             self.shop.done_hour = self.shop.target()
                             # не стоим весь час: обратно в Махито через главное меню (из мира/лобби это работает)
                             self.shop.at_shop = False
-                            if self.inf and self.inf.ready() and datetime.now().minute < 12:
+                            mnow = datetime.now().minute
+                            if self.inf and self.inf.ready() and (mnow < 12 or mnow >= 57):
                                 # бесконечный рейд открыт с :00 на 15 минут — идём и без покупки
+                                while datetime.now().minute >= 57 and self.running.is_set():
+                                    time.sleep(1)       # ещё :57–:59 — ждём открытия в :00
                                 self.log("магазин не удался — иду в бесконечный рейд, потом в Махито")
                                 ok = self.inf.run()
                             else:
@@ -773,7 +776,7 @@ def main():
                     help="не ходить в Global Shop за ящиками")
     ap.add_argument("--shop-leave-min", type=int, default=57,
                     help="в какую минуту часа бросать рейд и идти к Global Shop")
-    ap.add_argument("--shop-walk-max", type=float, default=90, help="сколько секунд максимум идти до магазина")
+    ap.add_argument("--shop-walk-max", type=float, default=150, help="сколько секунд максимум идти до магазина")
     ap.add_argument("--shop-buy-sec", type=float, default=25, help="сколько секунд после рестока пытаться купить ящики")
     ap.add_argument("--no-inf", dest="inf", action="store_false",
                     help="после магазина не ходить в бесконечный рейд, а стоять у магазина")

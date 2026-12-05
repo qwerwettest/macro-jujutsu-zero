@@ -561,7 +561,7 @@ class GlobalShop:
     def tick(self):
         """Один шаг, пока стоим у магазина: к :59 открыть меню и ждать ресток, в остальное время — анти-AFK."""
         now = datetime.now()
-        if now.minute >= 59 and self.done_hour != self.target():
+        if (now.minute >= 59 or now.minute <= 2) and self.done_hour != self.target():   # :00–:02 — дошли позже
             self.buy_cycle()
             return
         if time.time() - self.last_jump > 120:
@@ -590,6 +590,8 @@ class GlobalShop:
             if t is not None:
                 if t == 0 or (last_t is not None and last_t <= 30 and t >= 3000):
                     break
+                if last_t is None and t >= 3000 and datetime.now().minute <= 2:
+                    break      # пришли уже после рестока (дорога затянулась) — покупаем сразу
                 last_t = t
             elif datetime.now().minute == 0:
                 break          # таймер не читается — по часам ПК
