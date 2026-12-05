@@ -44,7 +44,7 @@ ROI = {
     "map_return": (700, 980, 1250, 1080),   # Return внизу карты
     "marker": (0, 300, 1920, 1080),         # жёлтый маркер магазина (минимап сверху слева не берём)
     "prompt": (900, 450, 1600, 750),        # подсказка «F  Global Shop»
-    "crate_title": (300, 280, 1650, 380),   # надпись «Global Crate» на карточке
+    "crate_title": (300, 150, 1650, 1000),   # надпись «Global Crate» на карточке
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
     "shop_header": (150, 0, 600, 70),       # «Event Shop» — меню магазина открыто
     "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
@@ -547,6 +547,18 @@ class GlobalShop:
         finally:
             self.m.release()
 
+    def scroll_list(self, clicks):
+        """Прокрутить список товаров магазина колесом мыши (минус — вниз)."""
+        import pyautogui
+        try:
+            from winutil import client_rect
+        except ImportError:
+            from raid_macro import client_rect
+        x0, y0, w, h = client_rect(self.m.hwnd)
+        pydirectinput.moveTo(x0 + w // 2, y0 + int(h * 0.45))
+        time.sleep(0.05)
+        pyautogui.scroll(clicks * 120)
+
     def turn_camera(self):
         """Повернуть камеру примерно на 60° (правая кнопка + сдвиг мыши), чтобы найти маркер."""
         try:
@@ -646,6 +658,7 @@ class GlobalShop:
         """Скупка: доступные карточки Global Crate → цена → Confirm. Возвращает, сколько куплено."""
         bought = 0
         seen = 0                       # сколько карточек Global Crate было видно (доступных или серых)
+        scrolls = 0
         end = time.time() + self.a.shop_buy_sec
         while bought < MAX_CRATES and time.time() < end:
             img, gray = self.snap()
@@ -662,6 +675,14 @@ class GlobalShop:
             seen = max(seen, len(cards))
             avail = [c for c in cards if c[2]]
             if not avail:
+                if not cards and scrolls < 6:
+                    # Global Crate не на виду — список товаров прокручивается (справа полоса): вниз, потом обратно
+                    self.scroll_list(-4 if scrolls < 3 else 4)
+                    scrolls += 1
+                    time.sleep(0.4)
+                    if scrolls == 3:
+                        self.save_snap("menu_scrolled")   # что ниже в списке
+                    continue
                 time.sleep(0.15)
                 continue
             x, y, _ = avail[0]
