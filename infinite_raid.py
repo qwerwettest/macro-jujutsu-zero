@@ -17,6 +17,7 @@
 """
 
 import time
+from datetime import datetime
 
 import cv2
 import numpy as np
@@ -186,6 +187,7 @@ class InfiniteRaid:
         self.tpl = load_templates()
         self.state = "-"
         self.last = None         # итог последнего захода (для /status)
+        self.skipped = False     # последний шаг пропущен (рейд в этом часу уже был)
 
     # ---- снимки и клики
 
@@ -228,18 +230,32 @@ class InfiniteRaid:
 
     def run(self):
         """Бесконечный рейд (если открыт), потом обратно в Махито. True — стоим в лобби Махито."""
-        from datetime import datetime
         if datetime.now().minute >= 50:      # рейд открывается в :00 — пришли раньше, ждём
             self.m.log("бесконечный рейд: жду открытия в :00")
             while datetime.now().minute >= 50:
                 self.shop.check_running()
                 time.sleep(1)
-        inf = [("закрыть магазин", self.close_shop), ("телепорт к The Honored One", self.teleport),
-               ("создать рейд", self.create), ("круг ожидания", self.circle),
-               ("бой", self.fight), ("выход из рейда", self.leave)]
-        for name, fn in inf:
-            if not self.step(name, fn):
+        start_hour = datetime.now().hour
+        if not self.step("закрыть магазин", self.close_shop):
+            return self.back_to_mahito()
+        enter = [("телепорт к The Honored One", self.teleport), ("создать рейд", self.create),
+                 ("круг ожидания", self.circle)]
+        attempt = 0
+        while True:
+            attempt += 1
+            failed = next((name for name, fn in enter if not self.step(name, fn)), None)
+            if failed is None:
+                if self.step("бой", self.fight):
+                    self.step("выход из рейда", self.leave)
                 break
+            n = datetime.now()
+            # рейд открыт 15 минут: не попали — пробуем снова до :inf_retry_until (если не «уже был в этом часу»)
+            if self.skipped or n.hour != start_hour or n.minute >= self.a.inf_retry_until:
+                break
+            self.m.release()
+            self.m.log(f"бесконечный рейд: попытка {attempt} не удалась ({failed}) — пробую ещё раз "
+                       f"(до :{self.a.inf_retry_until:02d})")
+            time.sleep(2)
         return self.back_to_mahito()
 
     def back_to_mahito(self):
@@ -255,6 +271,7 @@ class InfiniteRaid:
         return True
 
     def step(self, name, fn, prefix="бесконечный рейд"):
+        self.skipped = False
         self.state = f"{prefix}: {name}"
         self.shop.state = self.state
         self.m.log(f"{prefix}: {name}")
@@ -265,6 +282,7 @@ class InfiniteRaid:
             self.m.release()
             self.m.log(f"{prefix}: {e} — пропускаю")
             self.last = f"{time.strftime('%H:%M')} пропущен: {e}"
+            self.skipped = True
             return False
         except StepFailed as e:
             self.m.release()
@@ -552,9 +570,22 @@ class InfiniteRaid:
         телепортирует в лобби; во время боя Return — слева. Жмём то, что есть, и ждём, пока панель рейда пропадёт."""
         end = time.time() + 60
         last_click = 0.0
+        shot_at = time.time() + 6       # итоговый экран: ждём Return сверху (конец рейда), но не дольше 6 с
+        shot = False
         while time.time() < end:
             self.shop.check_running()
             _, gray = self.snap()
+            if not shot and (find(gray, self.tpl, "return_top") or time.time() > shot_at):
+                # снимок итогов рейда — в уведомление (награды видно на экране) и в snaps/shop_fail
+                shot = True
+                time.sleep(1.0)
+                p = self.shop.save_snap("inf_result")
+                self.m.log(f"бесконечный рейд: итог — снимок {p.name}")
+                try:
+                    self.m.notify(f"♾️ Бесконечный рейд: {self.last}", with_screen=True)
+                except Exception as e:
+                    self.m.log(f"бесконечный рейд: уведомление не ушло ({e})")
+                continue
             if not find(gray, self.tpl, "panel"):
                 time.sleep(3)                 # телепорт в мир, прогрузка
                 return

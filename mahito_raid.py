@@ -787,6 +787,8 @@ def main():
     ap.add_argument("--inf-equip", default="1", help="после ауры вернуть технику (пусто — не менять)")
     ap.add_argument("--inf-fight-sec", type=float, default=165, help="сколько секунд бить в бесконечном рейде")
     ap.add_argument("--inf-circle-sec", type=float, default=90, help="сколько секунд искать круг и ждать старта")
+    ap.add_argument("--inf-retry-until", type=int, default=10,
+                    help="до какой минуты часа пробовать попасть в бесконечный рейд снова (он открыт с :00 до :15)")
     ap.add_argument("--inf-respawn-wait", type=float, default=4, help="пауза после респавна в бесконечном рейде, с")
     ap.add_argument("--low-hp", type=float, default=0.35, help="доля своего HP, ниже которой уворачиваться от босса")
     ap.add_argument("--dodge-key", default="q")
