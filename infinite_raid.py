@@ -701,6 +701,9 @@ class InfiniteRaid:
                     self.m.log(f"бесконечный рейд: уведомление не ушло ({e})")
                 continue
             if not find(gray, self.tpl, "panel"):
+                if not shot:
+                    shot_at = 0               # панель не узнали (другой фон) — сначала снимок итогов
+                    continue
                 time.sleep(3)                 # телепорт в мир, прогрузка
                 return
             if time.time() - last_click > 4:
