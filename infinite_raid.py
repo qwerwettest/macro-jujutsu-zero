@@ -119,15 +119,16 @@ def starting_text(gray, tpl):
         return True
     small = cv2.resize(gray[150:900], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
     for name in ("starting", "players"):
-        t = tpl.get(name)
-        if t is None:
+        ts = tpl.get(name)
+        if ts is None:
             continue
-        for sc in TEXT_SCALES:
-            tt = cv2.resize(t, None, fx=sc / 2, fy=sc / 2, interpolation=cv2.INTER_AREA)
-            if tt.shape[0] > small.shape[0] or tt.shape[1] > small.shape[1]:
-                continue
-            if cv2.minMaxLoc(cv2.matchTemplate(small, tt, cv2.TM_CCOEFF_NORMED))[1] >= 0.7:
-                return True
+        for t in (ts if isinstance(ts, list) else [ts]):   # _2 — полупрозрачная надпись над водой
+            for sc in TEXT_SCALES:
+                tt = cv2.resize(t, None, fx=sc / 2, fy=sc / 2, interpolation=cv2.INTER_AREA)
+                if tt.shape[0] > small.shape[0] or tt.shape[1] > small.shape[1]:
+                    continue
+                if cv2.minMaxLoc(cv2.matchTemplate(small, tt, cv2.TM_CCOEFF_NORMED))[1] >= 0.7:
+                    return True
     return False
 
 
