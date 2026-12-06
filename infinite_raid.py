@@ -83,6 +83,11 @@ def load_templates():
             raise FileNotFoundError(path)
         if img is not None:
             tpl[name] = img
+        # варианты шаблона: inf_<name>_2.png, _3… (та же надпись на другом фоне) — берётся лучший
+        extra = [cv2.imread(str(q), cv2.IMREAD_GRAYSCALE)
+                 for q in sorted(vision.TEMPLATES.glob(f"inf_{name}_[0-9]*.png"))]
+        if extra and name in tpl:
+            tpl[name] = [tpl[name]] + [e for e in extra if e is not None]
     return tpl
 
 
@@ -90,15 +95,16 @@ def find(gray, tpl, name, threshold=THRESHOLD):
     """Центр шаблона (x, y, score) в координатах окна шириной 1920 или None."""
     if name not in tpl:
         return None
-    t = tpl[name]
     x0, y0, x1, y1 = ROI.get(name) or OPTIONAL.get(name) or (0, 0, gray.shape[1], gray.shape[0])
     roi = gray[y0:y1, x0:x1]
-    if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
-        return None
-    _, s, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED))
-    if s < threshold:
-        return None
-    return x0 + mx + t.shape[1] / 2, y0 + my + t.shape[0] / 2, s
+    best = None
+    for t in (tpl[name] if isinstance(tpl[name], list) else [tpl[name]]):
+        if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+            continue
+        _, s, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED))
+        if s >= threshold and (best is None or s > best[2]):
+            best = (x0 + mx + t.shape[1] / 2, y0 + my + t.shape[0] / 2, s)
+    return best
 
 
 TEXT_SCALES = (0.5, 0.65, 0.8, 1.0, 1.25, 1.5, 1.8, 2.2)
