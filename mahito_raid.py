@@ -604,7 +604,8 @@ class MahitoRaid(RaidBase):
                 if not (self.shop and self.shop.due()):
                     self.nav = None
                     self.phase = self.stage = None
-                    if self.inf and self.inf.ready() and datetime.now().minute < self.a.inf_retry_until:
+                    if (self.inf and self.inf.ready() and not self.a.to_mahito
+                            and datetime.now().minute < self.a.inf_retry_until):
                         self.log("старт в мире — иду в бесконечный рейд, потом в Махито")
                         ok = self.inf.run()
                     else:
@@ -818,6 +819,8 @@ def main():
     ap.add_argument("--stuck-min", type=float, default=10, help="через сколько минут без кнопок слать «застрял»")
     ap.add_argument("--window", default="Roblox")
     ap.add_argument("--on", action="store_true", help="начать сразу, без F8")
+    ap.add_argument("--to-mahito", action="store_true",
+                    help="с --in-world: из мира сразу в Махито (бесконечный рейд в этом часу уже пройден)")
     ap.add_argument("--in-world", action="store_true",
                     help="персонаж уже в мире (не в рейде): первый поход в магазин без респавна и выхода из рейда")
     ap.add_argument("--stats", action="store_true", help="показать статистику и выйти")
