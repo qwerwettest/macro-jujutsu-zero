@@ -144,31 +144,38 @@ def countdown_color(img):
 
 def waiting_label(gray, tpl):
     """Надпись «Waiting for Players...» над кругом ожидания: (x, y) или None."""
-    t = tpl.get("waiting")
-    if t is None:
+    ts = tpl.get("waiting")
+    if ts is None:
         return None
     x0, y0, x1, y1 = OPTIONAL["waiting"]
     roi = gray[y0:y1, x0:x1]
     best = None
-    for sc in (0.6, 0.8, 1.0, 1.25, 1.5):
-        tt = cv2.resize(t, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_LINEAR)
-        _, v, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, tt, cv2.TM_CCOEFF_NORMED))
-        if best is None or v > best[2]:
-            best = (x0 + mx + tt.shape[1] / 2, y0 + my + tt.shape[0] / 2, v)
-    return best if best[2] >= 0.75 else None
+    for t in (ts if isinstance(ts, list) else [ts]):    # _2 — полупрозрачная надпись над водой
+        for sc in (0.6, 0.8, 1.0, 1.25, 1.5):
+            tt = cv2.resize(t, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_LINEAR)
+            if tt.shape[0] > roi.shape[0] or tt.shape[1] > roi.shape[1]:
+                continue
+            _, v, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, tt, cv2.TM_CCOEFF_NORMED))
+            if best is None or v > best[2]:
+                best = (x0 + mx + tt.shape[1] / 2, y0 + my + tt.shape[0] / 2, v)
+    return best if best and best[2] >= 0.75 else None
 
 
-def find_circle(img):
+def find_circle(img, around=False):
     """Голубой круг ожидания игроков: (x, y, площадь) самого большого ярко-голубого пятна или None.
 
     Вода вокруг тоже синяя, но темнее и без зелёного: круг ~ (10, 185, 235), вода ~ (5, 100, 180)."""
     im = img.astype(np.int16)
     r, g, b = im[..., 0], im[..., 1], im[..., 2]
     m = ((g > 170) & (b > 215) & (r < 140) & (g - r > 90)).astype(np.uint8)
-    m[:300, :530] = 0          # миникарта, кнопки, сила
+    m[:400, :] = 0             # круг лежит на земле; выше горизонта — голубые вихри кристалла
     m[820:, :] = 0             # полоски HP / слоты
     m[:, 1580:] = 0            # способности справа
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    if around:
+        # стоим внутри: кольцо видно и слева, и справа от персонажа и доходит до низа кадра
+        ys, xs = np.nonzero(m)
+        return bool(len(xs) > 3000 and xs.min() < 800 and xs.max() > 1120 and ys.max() >= 780)
     n, _, st, cen = cv2.connectedComponentsWithStats(m)
     if n < 2:
         return None
@@ -524,6 +531,8 @@ class InfiniteRaid:
         recreated = 0
         created = time.time()          # когда нажали Create (круг появляется не сразу)
         last_diag = 0.0
+        last_seen = time.time()        # когда последний раз видели круг или надпись над ним
+        last_turn = 0.0
         try:
             while time.time() < end:
                 self.shop.check_running()
@@ -552,8 +561,18 @@ class InfiniteRaid:
                     end = max(end, now + 5)          # дальше решает правило inf_stand_sec
                     time.sleep(0.3)
                     continue
+                if find_circle(img, around=True):
+                    self.m.release()                 # кольцо вокруг персонажа — стоим, ждём отсчёт
+                    inside_since = inside_since or now
+                    last_inside = now
+                    last_seen = now
+                    end = max(end, now + 5)
+                    time.sleep(0.4)
+                    continue
                 c = find_circle(img)
                 wl = waiting_label(gray, self.tpl)
+                if c is not None or wl is not None:
+                    last_seen = time.time()
                 if c is None and wl is not None:
                     # круга не видно, но над ним висит «Waiting for Players» — идём к надписи
                     x = wl[0] / gray.shape[1]
@@ -565,7 +584,8 @@ class InfiniteRaid:
                     self.m.hold(keys)
                     time.sleep(0.15)
                     continue
-                if c is None and recreated < 2 and time.time() - created > 6 and find(gray, self.tpl, "prompt"):
+                if (c is None and recreated < 2 and time.time() - created > 6 and time.time() - last_seen > 2
+                        and find(gray, self.tpl, "prompt")):
                     # круга нет, а подсказка «F The Honored One» на месте — рейд не создался (Create не сработал)
                     recreated += 1
                     self.m.release()
@@ -574,6 +594,9 @@ class InfiniteRaid:
                     created = time.time()
                     end = time.time() + self.a.inf_circle_sec
                     inside_since = None
+                    continue
+                if c is None and time.time() - last_seen < 1.0:
+                    time.sleep(0.1)                  # круг мигнул в распознавании — не крутимся сразу
                     continue
                 if c is None:
                     self.m.release()
@@ -591,6 +614,12 @@ class InfiniteRaid:
                     last_inside = now
                     end = max(end, now + 5)
                     time.sleep(0.4)
+                    continue
+                if abs(x - 0.5) > 0.15 and time.time() - last_turn > 0.8:
+                    # круг сбоку — повернуть камеру на него (иначе W+A/D боком часто проходит мимо)
+                    self.m.release()
+                    self.shop.turn_camera(int((x - 0.5) * 500))
+                    last_turn = time.time()
                     continue
                 keys = {"w"}
                 if x < 0.44:
