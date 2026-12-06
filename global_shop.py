@@ -263,12 +263,22 @@ class GlobalShop:
         """Из рейда до меню магазина. True — стоим у магазина."""
         steps = [("выход из рейда", self.leave_raid), ("главное меню", self.to_world),
                  ("метка на карте", self.track), ("дорога к магазину", self.walk)]
+        in_world = False
         for name, fn in steps:
+            if in_world and fn == self.to_world:
+                continue                     # уже в мире — главное меню не нужно
             self.state = name
             self.m.log(f"магазин: {name}")
             try:
                 fn()
             except StepFailed as e:
+                if fn == self.leave_raid:
+                    # после респавна нет Return — скорее всего, стоим не в рейде, а в мире (перезашли в игру):
+                    # пробуем сразу карту; не выйдет — track() сам сообщит об ошибке
+                    self.m.log(f"магазин: {e} — похоже, персонаж в мире, иду сразу к карте")
+                    self.close_rbx_menu()
+                    in_world = True
+                    continue
                 self.fail(name, e)
                 self.state = f"ошибка: {name}"
                 return False
