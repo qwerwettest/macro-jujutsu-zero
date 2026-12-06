@@ -170,7 +170,7 @@ def find_circle(img, around=False):
     m = ((g > 170) & (b > 215) & (r < 140) & (g - r > 90)).astype(np.uint8)
     m[:400, :] = 0             # круг лежит на земле; выше горизонта — голубые вихри кристалла
     m[820:, :] = 0             # полоски HP / слоты
-    m[:, 1580:] = 0            # способности справа
+    # (кнопок способностей справа в мире нет — правый край не вырезаем, круг бывает и там)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     if around:
         # стоим внутри: кольцо видно и слева, и справа от персонажа и доходит до низа кадра
@@ -533,6 +533,7 @@ class InfiniteRaid:
         last_diag = 0.0
         last_seen = time.time()        # когда последний раз видели круг или надпись над ним
         last_turn = 0.0
+        last_c = None                  # где последний раз видели круг (доли кадра) и когда
         try:
             while time.time() < end:
                 self.shop.check_running()
@@ -570,9 +571,21 @@ class InfiniteRaid:
                     time.sleep(0.4)
                     continue
                 c = find_circle(img)
-                wl = waiting_label(gray, self.tpl)
+                wl = waiting_label(gray, self.tpl) if c is None else None   # медленно (~0.25 с) — только без круга
                 if c is not None or wl is not None:
                     last_seen = time.time()
+                if c is not None:
+                    last_c = (c[0] / gray.shape[1], c[1] / gray.shape[0], time.time())
+                if (c is None and wl is None and last_c and time.time() - last_c[2] < 15
+                        and last_c[1] > 0.45 and abs(last_c[0] - 0.5) < 0.2):
+                    # круг был прямо перед ногами и пропал — персонаж его загородил, т.е. стоим в нём:
+                    # не крутим камеру, ждём отсчёт (не начнётся за inf_stand_sec — пересоздадим)
+                    self.m.release()
+                    inside_since = inside_since or now
+                    last_inside = now
+                    end = max(end, now + 5)
+                    time.sleep(0.4)
+                    continue
                 if c is None and wl is not None:
                     # круга не видно, но над ним висит «Waiting for Players» — идём к надписи
                     x = wl[0] / gray.shape[1]
@@ -627,7 +640,13 @@ class InfiniteRaid:
                 elif x > 0.56:
                     keys.add("d")
                 self.m.hold(keys)
-                time.sleep(0.08)
+                if y > 0.42:
+                    # круг близко: короткий шаг и стоп — иначе за время распознавания (~0.3 с) пробегаем его насквозь
+                    time.sleep(0.15)
+                    self.m.release()
+                    time.sleep(0.1)
+                else:
+                    time.sleep(0.08)
             raise StepFailed(f"круга нет {self.a.inf_circle_sec:.0f} с после Create (пропал или не нашёл)")
         finally:
             self.m.release()
