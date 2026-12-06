@@ -42,7 +42,7 @@ ROI = {
     "map_label": None,                      # подпись «Global Shop» на карте
     "map_track": (1500, 780, 1920, 920),    # Track в карточке NPC на карте
     "map_return": (700, 980, 1250, 1080),   # Return внизу карты
-    "marker": (0, 300, 1920, 1080),         # жёлтый маркер магазина (минимап сверху слева не берём)
+    "marker": (0, 0, 1920, 1080),           # жёлтый маркер магазина (минимап сверху слева закрываем, HUD_MASK)
     "prompt": (900, 450, 1600, 750),        # подсказка «F  Global Shop»
     "crate_title": (300, 150, 1650, 1000),   # надпись «Global Crate» на карточке
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
@@ -50,6 +50,7 @@ ROI = {
     "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
     "tp_button": (1450, 780, 1920, 940),    # Teleport в карточке точки телепорта на карте
 }
+HUD_MASK = (540, 290)   # минимап и кнопки сверху слева — там те же значки, маркер там не ищем
 TP_ICON_DY = 49.5       # значок Jujutsu Tech над подписью (при масштабе шаблона 1.0)
 THRESHOLD = 0.8
 CRATE_BRIGHT = 200      # надпись доступного ящика белая (255), распроданного — серая (~130)
@@ -103,6 +104,9 @@ def find(gray, tpl, name, threshold=THRESHOLD, many=False):
     ts = tpl[name] if isinstance(tpl[name], list) else [tpl[name]]
     x0, y0, x1, y1 = ROI[name] or (0, 0, gray.shape[1], gray.shape[0])
     roi = gray[y0:y1, x0:x1]
+    if name == "marker":
+        roi = roi.copy()
+        roi[:max(0, HUD_MASK[1] - y0), :max(0, HUD_MASK[0] - x0)] = 0
     best = None
     for t in ts:                     # несколько вариантов шаблона — берём лучший
         if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
@@ -461,7 +465,12 @@ class GlobalShop:
         retp = 0                       # сколько раз телепортировались заново (застрял / упал в канал)
         next_detour = start + 8
         for_restock = datetime.now().minute >= 50     # идём к рестоку :00 (а не ручной прогон)
+        probe = 0                      # какой шаг обхода у NPC следующий (PROBES)
+        hist = []                      # (время, x, y) маркера — заметить, что упёрлись
         try:
+            routed = self.route()
+            if routed:
+                next_detour = time.time() + 25
             while time.time() < end:
                 self.check_running()
                 n = datetime.now()
@@ -514,9 +523,19 @@ class GlobalShop:
                             time.sleep(1.5)
                             if tp:
                                 end = max(end, time.time() + 40)
+                                routed = self.route()
                         lost = 0.0
                         turns = 0
-                        next_detour = time.time() + 8
+                        probe = 0
+                        hist = []
+                        next_detour = time.time() + (25 if routed else 8)
+                        continue
+                    if routed and probe < 3 * len(self.PROBES) and now - lost > 0.5:
+                        # маркер скрылся вблизи — продавец рядом: короткие шаги, пока не появится F
+                        key, sec = self.PROBES[probe % len(self.PROBES)]
+                        probe += 1
+                        self.press_keys(key, sec)
+                        time.sleep(0.3)
                         continue
                     if now - lost > 3.5:
                         # маркер пропал (вблизи он скрывается) — короткая спираль: поворот камеры и шаг,
@@ -563,8 +582,21 @@ class GlobalShop:
                     time.sleep(1.0)
                     next_detour = time.time() + 8
                     continue
+                hist = [h for h in hist if now - h[0] < 1.5] + [(now, mk[0], mk[1])]
+                if routed and probe < 3 * len(self.PROBES) and now - hist[0][0] > 1.2 and \
+                        max(h[1] for h in hist) - min(h[1] for h in hist) < 15 and \
+                        max(h[2] for h in hist) - min(h[2] for h in hist) < 15:
+                    # маркер замер — упёрлись (у NPC в ящики): шаг в сторону
+                    key, sec = self.PROBES[probe % len(self.PROBES)]
+                    probe += 1
+                    self.m.release()
+                    self.press_keys(key, sec)
+                    time.sleep(0.3)
+                    hist = []
+                    continue
                 self.m.hold(keys)
-                if now - last_jump >= a.jump_pause:
+                # после заученного пути прыжки только снизу (маркер высоко — сидим в канале)
+                if (not routed or mk[1] / gray.shape[0] < 0.35) and now - last_jump >= a.jump_pause:
                     for i in range(a.jump_count):
                         if i:
                             time.sleep(a.jump_gap)
@@ -587,8 +619,8 @@ class GlobalShop:
         time.sleep(0.05)
         pyautogui.scroll(clicks * 120)
 
-    def turn_camera(self):
-        """Повернуть камеру примерно на 60° (правая кнопка + сдвиг мыши), чтобы найти маркер."""
+    def turn_camera(self, dx=300):
+        """Повернуть камеру (правая кнопка + сдвиг мыши на dx px; 300 — примерно 60°, минус — влево)."""
         try:
             from winutil import client_rect
         except ImportError:
@@ -597,11 +629,128 @@ class GlobalShop:
         pydirectinput.moveTo(x0 + w // 2, y0 + h // 2)
         pydirectinput.mouseDown(button="right")
         time.sleep(0.05)
-        for _ in range(5):
-            pydirectinput.moveRel(60, 0, relative=True)
+        steps = max(1, abs(dx) // 60)
+        for _ in range(steps):
+            pydirectinput.moveRel(int(dx / steps), 0, relative=True)
             time.sleep(0.02)
         pydirectinput.mouseUp(button="right")
         time.sleep(0.4)
+
+    def press_keys(self, keys, sec, jump=False):
+        """Держать клавиши sec секунд (с прыжками каждые 0.25 с, если jump)."""
+        self.m.hold(set(keys))
+        stop = time.time() + sec
+        while time.time() < stop:
+            if jump:
+                pydirectinput.press("space")
+            time.sleep(0.25 if jump else 0.05)
+        self.m.release()
+
+    def route(self):
+        """Заученная дорога от точки телепорта Jujutsu Tech. Напрямик к магазину не пройти — мешает дом
+        на сваях; с прыжками персонаж улетает куда попало. Поэтому: к маркеру пешком до дома, вправо в канал,
+        по каналу на восток, прыжок на северный берег — оттуда магазин рядом. True — путь пройден."""
+        # 1. камера на маркер (после телепорта он у правого края экрана)
+        for _ in range(6):
+            self.check_running()
+            _, g = self.snap()
+            mk = find(g, self.tpl, "marker")
+            if mk is None:
+                self.turn_camera(300)
+                continue
+            x = mk[0] / g.shape[1]
+            if abs(x - 0.57) < 0.06:
+                break
+            self.turn_camera(int(max(-400, min(400, (x - 0.57) / 0.0027))))
+        else:
+            return False
+        # 2. к маркеру без прыжков, пока не упрёмся в дом (маркер на экране замирает)
+        t0 = time.time()
+        hist = []
+        try:
+            while time.time() - t0 < 10:
+                self.check_running()
+                _, g = self.snap()
+                if find(g, self.tpl, "prompt"):
+                    return True
+                mk = find(g, self.tpl, "marker")
+                keys = {"w"}
+                now = time.time()
+                if mk:
+                    x = mk[0] / g.shape[1]
+                    if x < 0.42:
+                        keys.add("a")
+                    elif x > 0.62:
+                        keys.add("d")
+                    hist.append((now, mk[0], mk[1]))
+                self.m.hold(keys)
+                recent = [h for h in hist if now - h[0] < 1.2]
+                if now - t0 > 3 and len(recent) >= 4 and \
+                        max(h[1] for h in recent) - min(h[1] for h in recent) < 15 and \
+                        max(h[2] for h in recent) - min(h[2] for h in recent) < 15:
+                    break
+                time.sleep(0.05)
+        finally:
+            self.m.release()
+        time.sleep(0.3)
+        # 3. назад и вправо с прыжком — в канал
+        self.press_keys("s", 1.0)
+        time.sleep(0.5)
+        self.press_keys("d", 1.2, jump=True)
+        time.sleep(0.6)
+        # 4. по каналу на восток к маркеру (он высоко на берегу) с прыжками — на берег выпрыгиваем там,
+        # где стенка ниже; на берегу маркер опускается к середине экрана
+        if not self.canal():
+            return False
+        self.m.log("магазин: путь по каналу пройден — дальше по маркеру")
+        return True
+
+    def canal(self):
+        """Из канала на северный берег у магазина, по маркеру. True — на берегу (маркер на уровне глаз)."""
+        t0 = time.time()
+        last_jump = 0.0
+        miss = 0
+        try:
+            while time.time() - t0 < 12:
+                self.check_running()
+                _, g = self.snap()
+                if find(g, self.tpl, "prompt"):
+                    return True
+                mk = find(g, self.tpl, "marker")
+                if mk is None:
+                    miss += 1
+                    if miss > 3:
+                        self.m.release()
+                        self.turn_camera(300)
+                        miss = 0
+                    time.sleep(0.1)
+                    continue
+                miss = 0
+                x, y = mk[0] / g.shape[1], mk[1] / g.shape[0]
+                if y > 0.4 and time.time() - t0 > 1:
+                    return True
+                if x < 0.3 or x > 0.7:
+                    self.m.release()
+                    self.turn_camera(int(max(-400, min(400, (x - 0.5) / 0.0027))))
+                    continue
+                keys = {"w"}
+                if x < 0.44:
+                    keys.add("a")
+                elif x > 0.56:
+                    keys.add("d")
+                self.m.hold(keys)
+                now = time.time()
+                if now - last_jump > 0.7:
+                    pydirectinput.press("space")
+                    last_jump = now
+                time.sleep(0.05)
+            return False
+        finally:
+            self.m.release()
+
+    # подход к NPC вплотную: у ящиков рядом с продавцом персонаж упирается, а подсказка F появляется,
+    # только если обойти его сбоку — пробуем короткие шаги по очереди
+    PROBES = (("a", 0.08), ("w", 0.2), ("d", 0.16), ("w", 0.2), ("s", 0.3), ("a", 0.15), ("w", 0.2))
 
     # ---- у магазина
 
