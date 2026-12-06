@@ -263,8 +263,11 @@ class GlobalShop:
         """Из рейда до меню магазина. True — стоим у магазина."""
         steps = [("выход из рейда", self.leave_raid), ("главное меню", self.to_world),
                  ("метка на карте", self.track), ("дорога к магазину", self.walk)]
-        in_world = False
+        in_world = getattr(self.a, "in_world", False) and not getattr(self, "_went", False)
+        self._went = True                    # флаг --in-world действует только на первый заход
         for name, fn in steps:
+            if in_world and fn == self.leave_raid:
+                continue                     # запустили в мире (--in-world) — респавн и выход из рейда не нужны
             if in_world and fn == self.to_world:
                 continue                     # уже в мире — главное меню не нужно
             self.state = name

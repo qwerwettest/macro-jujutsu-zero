@@ -798,6 +798,8 @@ def main():
     ap.add_argument("--stuck-min", type=float, default=10, help="через сколько минут без кнопок слать «застрял»")
     ap.add_argument("--window", default="Roblox")
     ap.add_argument("--on", action="store_true", help="начать сразу, без F8")
+    ap.add_argument("--in-world", action="store_true",
+                    help="персонаж уже в мире (не в рейде): первый поход в магазин без респавна и выхода из рейда")
     ap.add_argument("--stats", action="store_true", help="показать статистику и выйти")
     ap.add_argument("--test", nargs="*", help="проверить распознавание на снимках и выйти")
     args = ap.parse_args()
