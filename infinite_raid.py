@@ -241,9 +241,10 @@ class InfiniteRaid:
         enter = [("телепорт к The Honored One", self.teleport), ("создать рейд", self.create),
                  ("круг ожидания", self.circle)]
         attempt = 0
+        first = 0                      # с какого шага входить (повтор у кристалла — без телепорта)
         while True:
             attempt += 1
-            failed = next((name for name, fn in enter if not self.step(name, fn)), None)
+            failed = next((name for name, fn in enter[first:] if not self.step(name, fn)), None)
             if failed is None:
                 if self.step("бой", self.fight):
                     self.step("выход из рейда", self.leave)
@@ -253,9 +254,11 @@ class InfiniteRaid:
             if self.skipped or n.hour != start_hour or n.minute >= self.a.inf_retry_until:
                 break
             self.m.release()
+            time.sleep(1.5)
+            _, gray = self.snap()
+            first = 1 if find(gray, self.tpl, "prompt") else 0
             self.m.log(f"бесконечный рейд: попытка {attempt} не удалась ({failed}) — пробую ещё раз "
-                       f"(до :{self.a.inf_retry_until:02d})")
-            time.sleep(2)
+                       f"{'у кристалла' if first else 'с телепорта'} (до :{self.a.inf_retry_until:02d})")
         return self.back_to_mahito()
 
     def back_to_mahito(self):
@@ -449,11 +452,15 @@ class InfiniteRaid:
         time.sleep(0.3)
 
     def circle(self):
-        """Дойти до голубого круга и стоять в нём, пока рейд не начнётся."""
+        """Дойти до голубого круга и стоять в нём, пока рейд не начнётся.
+
+        Игра: круг без игрока пропадает примерно через 15 с; игроку в круге нужно простоять ~10 с до старта.
+        Поэтому: круг не нашли за inf_circle_sec после Create — он уже пропал; простояли в круге inf_stand_sec,
+        а рейд не начался — тоже неудача. В обоих случаях run() создаёт рейд заново у кристалла."""
         end = time.time() + self.a.inf_circle_sec
-        hard_end = time.time() + max(self.a.inf_circle_sec, 300)
         turns = 0
-        inside_since = None
+        inside_since = None            # с какого момента стоим в круге
+        last_inside = 0.0
         recreated = 0
         created = time.time()          # когда нажали Create (круг появляется не сразу)
         last_diag = 0.0
@@ -473,14 +480,18 @@ class InfiniteRaid:
                                f"поворотов {turns} (снимок {p.name})")
                 if find(gray, self.tpl, "panel"):
                     return                           # рейд начался
+                now = time.time()
+                if inside_since and now - inside_since > self.a.inf_stand_sec:
+                    raise StepFailed(f"простоял в круге {self.a.inf_stand_sec:.0f} с — рейд не начался")
+                if inside_since and now - last_inside > 3:
+                    inside_since = None              # из круга вышли (а не мигнуло распознавание)
                 if starting_text(gray, self.tpl) or countdown_color(img):
                     self.m.release()                 # стоим в круге, идёт отсчёт
-                    inside_since = inside_since or time.time()
-                    # отсчёт идёт — не бросать круг по таймауту (но не дольше 5 минут всего)
-                    end = min(max(end, time.time() + 30), hard_end)
+                    inside_since = inside_since or now
+                    last_inside = now
+                    end = max(end, now + 5)          # дальше решает правило inf_stand_sec
                     time.sleep(0.3)
                     continue
-                inside_since = None
                 c = find_circle(img)
                 wl = waiting_label(gray, self.tpl)
                 if c is None and wl is not None:
@@ -501,7 +512,8 @@ class InfiniteRaid:
                     self.m.log("бесконечный рейд: круга нет, рядом подсказка F — создаю рейд ещё раз")
                     self.create()
                     created = time.time()
-                    end = max(end, time.time() + self.a.inf_circle_sec)
+                    end = time.time() + self.a.inf_circle_sec
+                    inside_since = None
                     continue
                 if c is None:
                     self.m.release()
@@ -515,6 +527,9 @@ class InfiniteRaid:
                 x, y = c[0] / gray.shape[1], c[1] / gray.shape[0]
                 if y > 0.55 and abs(x - 0.5) < 0.12:
                     self.m.release()                 # круг под ногами — ждём отсчёт
+                    inside_since = inside_since or now
+                    last_inside = now
+                    end = max(end, now + 5)
                     time.sleep(0.4)
                     continue
                 keys = {"w"}
@@ -524,7 +539,7 @@ class InfiniteRaid:
                     keys.add("d")
                 self.m.hold(keys)
                 time.sleep(0.08)
-            raise StepFailed(f"не попал в круг / рейд не начался за {self.a.inf_circle_sec:.0f} с")
+            raise StepFailed(f"круга нет {self.a.inf_circle_sec:.0f} с после Create (пропал или не нашёл)")
         finally:
             self.m.release()
 

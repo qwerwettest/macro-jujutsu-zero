@@ -786,7 +786,10 @@ def main():
     ap.add_argument("--inf-aura-key", default="r", help="клавиша ауры")
     ap.add_argument("--inf-equip", default="1", help="после ауры вернуть технику (пусто — не менять)")
     ap.add_argument("--inf-fight-sec", type=float, default=165, help="сколько секунд бить в бесконечном рейде")
-    ap.add_argument("--inf-circle-sec", type=float, default=90, help="сколько секунд искать круг и ждать старта")
+    ap.add_argument("--inf-circle-sec", type=float, default=30,
+                    help="сколько секунд после Create искать круг (без игрока он пропадает через ~15 с)")
+    ap.add_argument("--inf-stand-sec", type=float, default=20,
+                    help="сколько секунд стоять в круге; рейд не начался — создать заново (старт ~10 с)")
     ap.add_argument("--inf-retry-until", type=int, default=10,
                     help="до какой минуты часа пробовать попасть в бесконечный рейд снова (он открыт с :00 до :15)")
     ap.add_argument("--inf-respawn-wait", type=float, default=4, help="пауза после респавна в бесконечном рейде, с")
