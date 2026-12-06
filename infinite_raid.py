@@ -16,6 +16,8 @@
 поэтому повторный клик их не выключит.
 """
 
+import math
+import re
 import time
 from datetime import datetime
 
@@ -184,6 +186,22 @@ def find_circle(img, around=False):
     if area < 400:
         return None
     return float(cen[k][0]), float(cen[k][1]), area
+
+
+POS_ROI = (60, 266, 180, 284)                # «-815, -13, 305» под миникартой
+CIRCLE_POS = (-815, 308)                     # круг ожидания всегда появляется здесь (x, z)
+
+
+def read_pos(img):
+    """Координаты персонажа (x, z) из подписи под миникартой или None.
+
+    OCR теряет минусы и запятые: «-815, -13, 305» читается как «81513305»."""
+    x0, y0, x1, y1 = POS_ROI
+    t = digits.read_text(img[y0:y1, x0:x1], 0.4)
+    m = re.search(r"(\d{3})1[3?](\d{3})", t)
+    if not m:
+        return None
+    return -int(m.group(1)), int(m.group(2))
 
 
 def read_damage(img):
@@ -518,6 +536,61 @@ class InfiniteRaid:
         pydirectinput.mouseUp(button="right")
         time.sleep(0.3)
 
+    def pos(self, tries=4):
+        """Свои координаты (x, z): несколько кадров, пока не прочитается."""
+        for _ in range(tries):
+            img, _ = self.snap()
+            p = read_pos(img)
+            if p:
+                return p
+            time.sleep(0.15)
+        return None
+
+    def walk_to(self, target, tol=3.0, limit=25.0):
+        """Дойти до точки (x, z) по координатам под миникартой.
+
+        Направление камеры узнаём по смещению после короткого шага W, потом поворачиваем камеру
+        на угол до цели (знак поворота подбирается сам: стало хуже — меняем). True — дошли."""
+        end = time.time() + limit
+        sign = 1.0                     # +dx мыши поворачивает курс в сторону роста угла atan2(z, x), ~0.5°/px
+        prev_err = None
+        p = self.pos()
+        if p is None:
+            return False
+        while time.time() < end:
+            self.shop.check_running()
+            dx, dz = target[0] - p[0], target[1] - p[1]
+            dist = math.hypot(dx, dz)
+            if dist <= tol:
+                self.m.release()
+                return True
+            step = 0.25 if dist < 10 else 0.5
+            self.m.hold({"w"})
+            time.sleep(step)
+            self.m.release()
+            time.sleep(0.15)
+            q = self.pos()
+            if q is None:
+                continue
+            hx, hz = q[0] - p[0], q[1] - p[1]
+            p = q
+            if math.hypot(hx, hz) < 0.8:          # не сдвинулись (стена/камень) — шаг вбок
+                self.m.hold({"d"})
+                time.sleep(0.4)
+                self.m.release()
+                p = self.pos() or p
+                continue
+            dx, dz = target[0] - p[0], target[1] - p[1]
+            ang = math.degrees(math.atan2(hx * dz - hz * dx, hx * dx + hz * dz))   # от курса до цели
+            prev_err = ang
+            turn = int(max(-360, min(360, sign * ang * 2))) if abs(ang) > 12 else 0   # ~2 px на градус
+            self.m.log(f"  к кругу: {p} курс ({hx:+.0f},{hz:+.0f}) до цели {dist:.0f}, угол {ang:+.0f}°, поворот {turn}")
+            if turn:
+                self.shop.turn_camera(turn)
+                time.sleep(0.1)
+        self.m.release()
+        return False
+
     def circle(self):
         """Дойти до голубого круга и стоять в нём, пока рейд не начнётся.
 
@@ -534,6 +607,13 @@ class InfiniteRaid:
         last_seen = time.time()        # когда последний раз видели круг или надпись над ним
         last_turn = 0.0
         last_c = None                  # где последний раз видели круг (доли кадра) и когда
+        parked = False                 # стоим в точке круга (дошли по координатам) — никуда не ходим
+        p0 = self.pos()
+        if p0 and math.hypot(p0[0] - CIRCLE_POS[0], p0[1] - CIRCLE_POS[1]) < 120:
+            ok = self.walk_to(CIRCLE_POS)
+            self.m.log(f"бесконечный рейд: к кругу по координатам {p0} → {self.pos()} "
+                       f"({'дошёл' if ok else 'не дошёл'})")
+            # круг бывает и в другом месте — дальше обычный поиск (в точке круга его найдёт проверка «внутри»)
         try:
             while time.time() < end:
                 self.shop.check_running()
@@ -561,6 +641,12 @@ class InfiniteRaid:
                     last_inside = now
                     end = max(end, now + 5)          # дальше решает правило inf_stand_sec
                     time.sleep(0.3)
+                    continue
+                if parked:
+                    self.m.release()             # в точке круга: ждём отсчёт (не начался за inf_stand_sec — заново)
+                    last_inside = now
+                    end = max(end, now + 5)
+                    time.sleep(0.4)
                     continue
                 if find_circle(img, around=True):
                     self.m.release()                 # кольцо вокруг персонажа — стоим, ждём отсчёт
