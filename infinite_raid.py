@@ -282,9 +282,10 @@ class InfiniteRaid:
             raise StepFailed("карта не открылась (M)")
         time.sleep(0.8)
         hit = None
-        # карта открывается вокруг персонажа; рейд севернее магазина — тащим вниз по полэкрана
-        # (подпись наверняка пройдёт через экран), до 3 экранов; не нашли — так же обратно вверх
-        for drag in (None,) + (0.5,) * 6 + (-0.5,) * 9:
+        # карта открывается вокруг персонажа; рейд севернее магазина — тащим вниз целыми рывками
+        # (короткие рывки карта почти не принимает; рывок ~840 px меньше высоты экрана — подпись не проскочит),
+        # до 3 рывков; не нашли — обратно вверх
+        for drag in (None,) + (1.0,) * 3 + (-1.0,) * 5:
             if drag:
                 self.drag_map(drag)
             _, gray = self.snap()
@@ -362,6 +363,13 @@ class InfiniteRaid:
                 self.click_wait("entry", 4, pause=0.8)
                 break
             except StepFailed:
+                _, gray = self.snap()
+                if not find(gray, self.tpl, "prompt"):
+                    # персонажа отнесло от подсказки (вода) — найти её снова
+                    try:
+                        self.search_prompt()
+                    except StepFailed:
+                        pass
                 continue
         else:
             raise StepFailed("меню Infinite Raids не открылось или рейд «The Honored One» закрыт")
