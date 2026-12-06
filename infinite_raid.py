@@ -189,7 +189,8 @@ def find_circle(img, around=False):
 
 
 POS_ROI = (60, 266, 180, 284)                # «-815, -13, 305» под миникартой
-CIRCLE_POS = (-815, 308)                     # круг ожидания всегда появляется здесь (x, z)
+CIRCLE_POS = (-815, 308)                     # где круг появлялся раньше (x, z) — но не всегда
+WALK_TO_CIRCLE = False                       # поход по координатам выключен: круг появляется в разных местах
 
 
 def read_pos(img):
@@ -609,7 +610,7 @@ class InfiniteRaid:
         last_c = None                  # где последний раз видели круг (доли кадра) и когда
         parked = False                 # стоим в точке круга (дошли по координатам) — никуда не ходим
         p0 = self.pos()
-        if p0 and math.hypot(p0[0] - CIRCLE_POS[0], p0[1] - CIRCLE_POS[1]) < 120:
+        if WALK_TO_CIRCLE and p0 and math.hypot(p0[0] - CIRCLE_POS[0], p0[1] - CIRCLE_POS[1]) < 120:
             ok = self.walk_to(CIRCLE_POS)
             self.m.log(f"бесконечный рейд: к кругу по координатам {p0} → {self.pos()} "
                        f"({'дошёл' if ok else 'не дошёл'})")
@@ -717,7 +718,9 @@ class InfiniteRaid:
                 if abs(x - 0.5) > 0.15 and time.time() - last_turn > 0.8:
                     # круг сбоку — повернуть камеру на него (иначе W+A/D боком часто проходит мимо)
                     self.m.release()
-                    self.shop.turn_camera(int((x - 0.5) * 500))
+                    # угол по экрану (гориз. FOV Roblox ≈ 102° при 16:9), ~2 px поворота на градус
+                    ang = math.degrees(math.atan((2 * x - 1) * math.tan(math.radians(51))))
+                    self.shop.turn_camera(int(ang * 2))
                     last_turn = time.time()
                     continue
                 keys = {"w"}
