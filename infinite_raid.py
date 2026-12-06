@@ -297,6 +297,10 @@ class InfiniteRaid:
                  ("круг ожидания", self.circle)]
         attempt = 0
         first = 0                      # с какого шага входить (повтор у кристалла — без телепорта)
+        _, gray = self.snap()
+        if find(gray, self.tpl, "panel"):   # уже внутри рейда (зашли вручную) — сразу бой
+            self.m.log("бесконечный рейд: уже идёт — сразу в бой")
+            first = len(enter)
         while True:
             attempt += 1
             failed = next((name for name, fn in enter[first:] if not self.step(name, fn)), None)
