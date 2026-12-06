@@ -597,6 +597,26 @@ class MahitoRaid(RaidBase):
                 time.sleep(1)
                 continue
 
+            # --in-world: персонаж уже стоит в мире (не в рейде) — рейдовую логику не крутим.
+            # Магазин скоро (:57+) — им займётся блок ниже; иначе бесконечный рейд, если он ещё открыт, или Махито
+            if getattr(self.a, "in_world", False) and not getattr(self, "_world_start_done", False):
+                self._world_start_done = True
+                if not (self.shop and self.shop.due()):
+                    self.nav = None
+                    self.phase = self.stage = None
+                    if self.inf and self.inf.ready() and datetime.now().minute < self.a.inf_retry_until:
+                        self.log("старт в мире — иду в бесконечный рейд, потом в Махито")
+                        ok = self.inf.run()
+                    else:
+                        self.log("старт в мире — возвращаюсь в Махито")
+                        ok = self.recovery.back_to_mahito()
+                    self.last_button = time.time()
+                    self.raid_start = self.lobby_since = None
+                    if not ok:
+                        self.log("возврат в Махито не удался — пауза (F8, чтобы продолжить)")
+                        self.running.clear()
+                    continue
+
             # Global Shop: за shop_leave_min мин до :00 бросаем рейд и идём к магазину, потом стоим там
             if self.shop:
                 try:
