@@ -602,6 +602,8 @@ class MahitoRaid(RaidBase):
             if getattr(self.a, "in_world", False) and not getattr(self, "_world_start_done", False):
                 self._world_start_done = True
                 if not (self.shop and self.shop.due()):
+                    if self.shop:
+                        self.shop._went = True   # мир обработан здесь — следующий магазин уже из рейда
                     self.nav = None
                     self.phase = self.stage = None
                     if (self.inf and self.inf.ready() and not self.a.to_mahito
