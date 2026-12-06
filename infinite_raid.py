@@ -438,10 +438,21 @@ class InfiniteRaid:
         inside_since = None
         recreated = 0
         created = time.time()          # когда нажали Create (круг появляется не сразу)
+        last_diag = 0.0
         try:
             while time.time() < end:
                 self.shop.check_running()
                 img, gray = self.snap()
+                if time.time() - last_diag > 10:
+                    # диагностика: что видим в круге (раз в 10 с — строка в лог и снимок)
+                    last_diag = time.time()
+                    c0 = find_circle(img)
+                    w0 = waiting_label(gray, self.tpl)
+                    p = self.shop.save_snap("circle")
+                    self.m.log(f"бесконечный рейд: круг {'нет' if c0 is None else f'({c0[0]:.0f},{c0[1]:.0f})'}, "
+                               f"надпись {'нет' if w0 is None else f'({w0[0]:.0f},{w0[1]:.0f})'}, "
+                               f"отсчёт {bool(starting_text(gray, self.tpl) or countdown_color(img))}, "
+                               f"поворотов {turns} (снимок {p.name})")
                 if find(gray, self.tpl, "panel"):
                     return                           # рейд начался
                 if starting_text(gray, self.tpl) or countdown_color(img):
