@@ -62,7 +62,8 @@ OPTIONAL = {
     "confirm": (550, 520, 1370, 720),       # Confirm в окне «go back to the Main Menu?» (в мире)
     "cannot": (600, 380, 1320, 470),         # окно «Cannot Create» (уже был в бесконечном рейде в этот час)
     "okay": (700, 560, 1220, 690),           # ✓ Okay в этом окне
-    "players": (0, 150, 1920, 900),          # «N/5 Players» под отсчётом (ищется в нескольких масштабах)
+    "players": (0, 150, 1920, 900),
+    "waiting": (0, 100, 1920, 860),          # «Waiting for Players...» над кругом (ищется в нескольких масштабах)          # «N/5 Players» под отсчётом (ищется в нескольких масштабах)
 }
 THRESHOLD = 0.8
 DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
@@ -119,6 +120,32 @@ def starting_text(gray, tpl):
             if cv2.minMaxLoc(cv2.matchTemplate(small, tt, cv2.TM_CCOEFF_NORMED))[1] >= 0.7:
                 return True
     return False
+
+
+def countdown_color(img):
+    """Огромная надпись отсчёта (бледно-голубые буквы с синей обводкой, бывает на пол-экрана и
+    уезжает вниз за полоски HP): много пикселей её цвета. Вода насыщенно-синяя, стены тёмные."""
+    im = img[150:860].astype(np.int16)
+    r, g, b = im[..., 0], im[..., 1], im[..., 2]
+    m = ((r >= 95) & (r <= 145) & (g >= 140) & (g <= 185) & (b >= 170) & (b <= 215)
+         & (g - r >= 25) & (g - r <= 60) & (b - g >= 12) & (b - g <= 45))
+    return int(m.sum()) >= 40000
+
+
+def waiting_label(gray, tpl):
+    """Надпись «Waiting for Players...» над кругом ожидания: (x, y) или None."""
+    t = tpl.get("waiting")
+    if t is None:
+        return None
+    x0, y0, x1, y1 = OPTIONAL["waiting"]
+    roi = gray[y0:y1, x0:x1]
+    best = None
+    for sc in (0.6, 0.8, 1.0, 1.25, 1.5):
+        tt = cv2.resize(t, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_LINEAR)
+        _, v, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(roi, tt, cv2.TM_CCOEFF_NORMED))
+        if best is None or v > best[2]:
+            best = (x0 + mx + tt.shape[1] / 2, y0 + my + tt.shape[0] / 2, v)
+    return best if best[2] >= 0.75 else None
 
 
 def find_circle(img):
@@ -417,7 +444,7 @@ class InfiniteRaid:
                 img, gray = self.snap()
                 if find(gray, self.tpl, "panel"):
                     return                           # рейд начался
-                if starting_text(gray, self.tpl):
+                if starting_text(gray, self.tpl) or countdown_color(img):
                     self.m.release()                 # стоим в круге, идёт отсчёт
                     inside_since = inside_since or time.time()
                     # отсчёт идёт — не бросать круг по таймауту (но не дольше 5 минут всего)
@@ -426,6 +453,18 @@ class InfiniteRaid:
                     continue
                 inside_since = None
                 c = find_circle(img)
+                wl = waiting_label(gray, self.tpl)
+                if c is None and wl is not None:
+                    # круга не видно, но над ним висит «Waiting for Players» — идём к надписи
+                    x = wl[0] / gray.shape[1]
+                    keys = {"w"}
+                    if x < 0.44:
+                        keys.add("a")
+                    elif x > 0.56:
+                        keys.add("d")
+                    self.m.hold(keys)
+                    time.sleep(0.15)
+                    continue
                 if c is None and recreated < 2 and time.time() - created > 6 and find(gray, self.tpl, "prompt"):
                     # круга нет, а подсказка «F The Honored One» на месте — рейд не создался (Create не сработал)
                     recreated += 1
