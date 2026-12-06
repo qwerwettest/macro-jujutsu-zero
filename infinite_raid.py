@@ -68,6 +68,8 @@ OPTIONAL = {
 }
 THRESHOLD = 0.8
 DMG_ROI = (164, 421, 300, 439)              # число после «Current Damage:»
+TOKENS_ROI = (1550, 440, 1920, 660)         # список наград справа; «Obtained N Infinity Tokens» — первая строка
+STATS_PATH = global_shop.BASE / "inf_stats.json"
 
 
 def load_templates():
@@ -175,6 +177,53 @@ def read_damage(img):
     поэтому бой идёт по времени, а это число — только для сведения)."""
     x0, y0, x1, y1 = DMG_ROI
     return digits.read_text(img[y0:y1, x0:x1]).replace("?", ",")
+
+
+def read_inf_tokens(img):
+    """Сколько Infinity Tokens дали за рейд: первая строка наград справа «Obtained 1,100 Infinity Tokens»
+    (число и слово красные; строки ниже перекрыты кнопками способностей). None — не прочитал."""
+    a = img.astype(int)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    x0, y0, x1, y1 = TOKENS_ROI
+    red = ((r > 170) & (g < 110) & (b < 120) & (r - g > 90))[y0:y1, x0:x1].astype(np.uint8)
+    rows = np.nonzero(red.sum(axis=1) > 2)[0]
+    if not rows.size:
+        return None
+    top = end = rows[0]                      # верхняя красная строка
+    for y in rows[1:]:
+        if y - end > 3:
+            break
+        end = y
+    band = red[top:end + 1]
+    boxes = digits.segment(band)
+    if not boxes:
+        return None
+    h = band.shape[0]
+    out, prev = [], None
+    for bx0, bx1, by0, by1 in boxes:             # цифры до слова «Infinity» (пробел не шире запятой)
+        if prev is not None and bx0 - prev > 0.6 * h:
+            break
+        if bx1 - bx0 < 0.25 * h:                 # тонкая «I» из «Infinity» — число кончилось
+            break
+        ch, score = digits.classify(band[by0:by1, bx0:bx1])
+        if score < 0.5 or not ch.isdigit():
+            break
+        out.append(ch)
+        prev = bx1
+    return int("".join(out)) if out else None
+
+
+def load_stats():
+    import json
+    try:
+        return json.loads(STATS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {"runs": 0, "tokens": 0}
+
+
+def save_stats(st):
+    import json
+    STATS_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 class InfiniteRaid:
@@ -594,8 +643,18 @@ class InfiniteRaid:
                 # снимок итогов рейда — в уведомление (награды видно на экране) и в snaps/shop_fail
                 shot = True
                 time.sleep(1.0)
+                img, _ = self.snap()
                 p = self.shop.save_snap("inf_result")
-                self.m.log(f"бесконечный рейд: итог — снимок {p.name}")
+                tokens = read_inf_tokens(img)
+                st = load_stats()
+                st["runs"] += 1
+                if tokens:
+                    st["tokens"] += tokens
+                save_stats(st)
+                self.tokens_text = (f"Infinity Tokens +{tokens if tokens is not None else '?'} "
+                                    f"(всего {st['tokens']} за {st['runs']} рейдов)")
+                self.last = f"{self.last}, {self.tokens_text}"
+                self.m.log(f"бесконечный рейд: {self.tokens_text} — снимок {p.name}")
                 try:
                     self.m.notify(f"♾️ Бесконечный рейд: {self.last}", with_screen=True)
                 except Exception as e:
@@ -712,7 +771,9 @@ class InfiniteRaid:
         self.click_wait("lobby_start", 40, pause=2.0)
 
     def status(self):
-        return f"Бесконечный рейд: {self.last or 'ещё не было'}"
+        st = load_stats()
+        return (f"Бесконечный рейд: {self.last or 'ещё не было'}\n"
+                f"Infinity Tokens всего: {st['tokens']} за {st['runs']} рейдов")
 
 
 def vision_rect(m):
