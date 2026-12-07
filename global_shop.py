@@ -430,6 +430,7 @@ class GlobalShop:
         elif not teleported:
             pydirectinput.press("m")
         time.sleep(1.5)
+        return teleported
 
     def teleport_near(self):
         """Точка телепорта Jujutsu Tech рядом с магазином: после главного меню персонаж появляется
@@ -540,7 +541,13 @@ class GlobalShop:
                         retp += 1
                         self.m.release()
                         self.m.log(f"магазин: маркера нет {now - lost:.0f} с — телепорт к Jujutsu Tech заново")
-                        if self.reteleport():
+                        # метку игра снимает, когда подошли к магазину вплотную, — ставим её заново
+                        try:
+                            tp = self.track()
+                        except StepFailed as e:
+                            self.m.log(f"магазин: метку заново не поставил ({e}) — только телепорт")
+                            tp = self.reteleport()
+                        if tp:
                             end = max(end, time.time() + 40)
                             routed = self.route()
                         lost = 0.0
