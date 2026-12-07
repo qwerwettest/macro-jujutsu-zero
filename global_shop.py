@@ -832,6 +832,11 @@ class GlobalShop:
         time.sleep(1.5)
         img, _ = self.snap()
         owned = read_owned(img)
+        t_end = time.time() + 6
+        while clicks and owned_before and owned in (None, owned_before) and time.time() < t_end:
+            time.sleep(0.5)                      # баланс обновляется с задержкой — ждём, пока спишется
+            img, _ = self.snap()
+            owned = read_owned(img) or owned
         if clicks:
             self.save_snap("after_buy")          # магазин после покупки — сверить с расходом токенов
         # сколько куплено на самом деле — по расходу токенов (ящик 1000); не прочиталось — по подтверждениям
