@@ -608,6 +608,7 @@ class InfiniteRaid:
         last_seen = time.time()        # когда последний раз видели круг или надпись над ним
         last_turn = 0.0
         last_c = None                  # где последний раз видели круг (доли кадра) и когда
+        nudges = 0                     # коротких шагов вперёд после пропажи круга
         parked = False                 # стоим в точке круга (дошли по координатам) — никуда не ходим
         p0 = self.pos()
         if WALK_TO_CIRCLE and p0 and math.hypot(p0[0] - CIRCLE_POS[0], p0[1] - CIRCLE_POS[1]) < 120:
@@ -663,8 +664,18 @@ class InfiniteRaid:
                     last_seen = time.time()
                 if c is not None:
                     last_c = (c[0] / gray.shape[1], c[1] / gray.shape[0], time.time())
+                    nudges = 0
+                    end = max(end, min(created + 70, time.time() + 12))   # круг виден — дать дойти
                 if (c is None and wl is None and last_c and time.time() - last_c[2] < 15
                         and last_c[1] > 0.45 and abs(last_c[0] - 0.5) < 0.2):
+                    if last_c[1] < 0.65 and nudges < 3:
+                        # круг был чуть впереди (ещё не под ногами) — короткий шаг вперёд
+                        nudges += 1
+                        self.m.hold({"w"})
+                        time.sleep(0.15)
+                        self.m.release()
+                        time.sleep(0.3)
+                        continue
                     # круг был прямо перед ногами и пропал — персонаж его загородил, т.е. стоим в нём:
                     # не крутим камеру, ждём отсчёт (не начнётся за inf_stand_sec — пересоздадим)
                     self.m.release()
@@ -708,7 +719,7 @@ class InfiniteRaid:
                     self.look_around()
                     continue
                 x, y = c[0] / gray.shape[1], c[1] / gray.shape[0]
-                if y > 0.55 and abs(x - 0.5) < 0.12:
+                if y > 0.65 and abs(x - 0.5) < 0.12:
                     self.m.release()                 # круг под ногами — ждём отсчёт
                     inside_since = inside_since or now
                     last_inside = now
