@@ -448,6 +448,8 @@ class InfiniteRaid:
         ret = global_shop.find(gray, self.shop.tpl, "map_return")
         if ret:
             self.click_at(ret[0], ret[1], gray)
+            time.sleep(1)
+        self.shop.level_camera()         # заваленная камера: не видно ни круга, ни кнопок
         try:
             self.wait_for("prompt", 8)
         except StepFailed:

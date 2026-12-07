@@ -672,6 +672,26 @@ class GlobalShop:
         pydirectinput.mouseUp(button="right")
         time.sleep(0.4)
 
+    def level_camera(self):
+        """Выставить обычный наклон камеры (~10° вниз), каким бы он ни был: до упора вниз (Roblox
+        ограничивает наклон 80°), потом вверх на известный угол (по вертикали ~0.385° на px)."""
+        try:
+            from winutil import client_rect
+        except ImportError:
+            from raid_macro import client_rect
+        x0, y0, w, h = client_rect(self.m.hwnd)
+        self.m.release()
+        pydirectinput.moveTo(x0 + w // 2, y0 + h // 2)
+        pydirectinput.mouseDown(button="right")
+        try:
+            time.sleep(0.05)
+            for dy in [50] * 12 + [-30] * 6:
+                pydirectinput.moveRel(0, dy, relative=True)
+                time.sleep(0.02)
+        finally:
+            pydirectinput.mouseUp(button="right")
+        time.sleep(0.4)
+
     def press_keys(self, keys, sec, jump=False):
         """Держать клавиши sec секунд (с прыжками каждые 0.25 с, если jump)."""
         self.m.hold(set(keys))
@@ -686,6 +706,7 @@ class GlobalShop:
         """Заученная дорога от точки телепорта Jujutsu Tech. Напрямик к магазину не пройти — мешает дом
         на сваях; с прыжками персонаж улетает куда попало. Поэтому: к маркеру пешком до дома, вправо в канал,
         по каналу на восток, прыжок на северный берег — оттуда магазин рядом. True — путь пройден."""
+        self.level_camera()      # камера могла остаться заваленной вверх/вниз — маркер и дорогу не видно
         # 1. камера на маркер (после телепорта он у правого края экрана)
         for _ in range(12):
             self.check_running()
