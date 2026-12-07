@@ -832,6 +832,8 @@ class GlobalShop:
         time.sleep(1.5)
         img, _ = self.snap()
         owned = read_owned(img)
+        if clicks:
+            self.save_snap("after_buy")          # магазин после покупки — сверить с расходом токенов
         # сколько куплено на самом деле — по расходу токенов (ящик 1000); не прочиталось — по подтверждениям
         if owned_before and owned is not None and 0 <= owned_before - owned <= MAX_CRATES * 1000:
             bought = (owned_before - owned) // 1000
@@ -855,6 +857,8 @@ class GlobalShop:
             img, gray = self.snap()
             conf = find(gray, self.tpl, "confirm")
             if conf:
+                if bought == 0:
+                    self.save_snap("confirm")     # что было на экране при первом Confirm
                 # окно подтверждения: жмём несколько раз — игра может не принять первый клик
                 for _ in range(3):
                     self.click_at(conf[0], conf[1], gray)
