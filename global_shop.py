@@ -468,6 +468,21 @@ class GlobalShop:
         _, gray = self.snap()
         return bool(find(gray, self.tpl, "map_return"))
 
+    def reteleport(self):
+        """Карта → телепорт к Jujutsu Tech ещё раз. True — телепортировались."""
+        if not self.open_map():
+            return False
+        time.sleep(0.8)
+        tp = self.teleport_near()
+        _, g = self.snap()
+        ret = find(g, self.tpl, "map_return")
+        if ret:
+            self.click_at(ret[0], ret[1], g)
+        elif not tp:
+            pydirectinput.press("m")
+        time.sleep(1.5)
+        return tp
+
     def walk(self):
         """К жёлтому маркеру магазина, пока не появится подсказка «F Global Shop»."""
         a = self.a
@@ -477,6 +492,7 @@ class GlobalShop:
         turns = 0
         retp = 0                       # сколько раз телепортировались заново (застрял / упал в канал)
         next_detour = start + 8
+        detours = 0                    # обходов подряд: маркер виден, а дойти не можем
         for_restock = datetime.now().minute >= 50     # идём к рестоку :00 (а не ручной прогон)
         probe = 0                      # какой шаг обхода у NPC следующий (PROBES)
         hist = []                      # (время, x, y) маркера — заметить, что упёрлись
@@ -524,20 +540,11 @@ class GlobalShop:
                         retp += 1
                         self.m.release()
                         self.m.log(f"магазин: маркера нет {now - lost:.0f} с — телепорт к Jujutsu Tech заново")
-                        if self.open_map():
-                            time.sleep(0.8)
-                            tp = self.teleport_near()
-                            _, g2 = self.snap()
-                            ret = find(g2, self.tpl, "map_return")
-                            if ret:
-                                self.click_at(ret[0], ret[1], g2)
-                            elif not tp:
-                                pydirectinput.press("m")
-                            time.sleep(1.5)
-                            if tp:
-                                end = max(end, time.time() + 40)
-                                routed = self.route()
+                        if self.reteleport():
+                            end = max(end, time.time() + 40)
+                            routed = self.route()
                         lost = 0.0
+                        detours = 0
                         turns = 0
                         probe = 0
                         hist = []
@@ -589,7 +596,23 @@ class GlobalShop:
                     keys.add("d")
                 if now > next_detour:
                     # идём уже долго и не дошли — может, упёрлись: секунду в обход и снова к маркеру
+                    detours += 1
+                    if detours > 3 and retp < 2:
+                        # обходы не помогают (упёрлись в скалу) — телепорт заново и дорога по каналу
+                        retp += 1
+                        self.m.release()
+                        self.m.log("магазин: 3 обхода не помогли — телепорт к Jujutsu Tech заново")
+                        if self.reteleport():
+                            end = max(end, time.time() + 40)
+                            routed = self.route()
+                        lost = 0.0
+                        turns = probe = detours = 0
+                        hist = []
+                        next_detour = time.time() + (25 if routed else 8)
+                        continue
                     side = "a" if x > 0.5 else "d"
+                    if detours % 2 == 0:
+                        side = "d" if side == "a" else "a"     # в ту же сторону не помогло — в другую
                     self.m.log(f"магазин: долго иду — обхожу ({'S+' + side.upper()})")
                     self.m.hold({"s", side})
                     time.sleep(1.0)
@@ -664,18 +687,19 @@ class GlobalShop:
         на сваях; с прыжками персонаж улетает куда попало. Поэтому: к маркеру пешком до дома, вправо в канал,
         по каналу на восток, прыжок на северный берег — оттуда магазин рядом. True — путь пройден."""
         # 1. камера на маркер (после телепорта он у правого края экрана)
-        for _ in range(6):
+        for _ in range(12):
             self.check_running()
             _, g = self.snap()
             mk = find(g, self.tpl, "marker")
-            if mk is None:
-                self.turn_camera(300)
+            if mk is None or mk[1] / g.shape[0] > 0.85:
+                self.turn_camera(300)     # не виден или прижат к низу (позади) — по x наводиться нельзя
                 continue
             x = mk[0] / g.shape[1]
             if abs(x - 0.57) < 0.06:
                 break
             self.turn_camera(int(max(-400, min(400, (x - 0.57) / 0.0027))))
         else:
+            self.m.log("магазин: не навёл камеру на маркер — путь по каналу пропущен")
             return False
         # 2. к маркеру без прыжков, пока не упрёмся в дом (маркер на экране замирает)
         t0 = time.time()
