@@ -728,6 +728,17 @@ class InfiniteRaid:
                     end = max(end, now + 5)
                     time.sleep(0.4)
                     continue
+                if y > 0.5 and abs(x - 0.5) > 0.08:
+                    # круг вплотную сбоку: камера стоит позади персонажа, поэтому поворот + W ведёт мимо —
+                    # короткий шаг вбок (и вперёд, если круг ещё впереди ног), камеру не трогаем
+                    keys = {"a" if x < 0.5 else "d"}
+                    if y < 0.55:
+                        keys.add("w")
+                    self.m.hold(keys)
+                    time.sleep(0.15)
+                    self.m.release()
+                    time.sleep(0.1)
+                    continue
                 if abs(x - 0.5) > 0.15 and time.time() - last_turn > 0.8:
                     # круг сбоку — повернуть камеру на него (иначе W+A/D боком часто проходит мимо)
                     self.m.release()
