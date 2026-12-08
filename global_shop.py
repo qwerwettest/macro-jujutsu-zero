@@ -48,6 +48,7 @@ ROI = {
     "confirm": (550, 540, 1050, 660),       # Confirm в окне подтверждения покупки
     "shop_header": (150, 0, 600, 70),       # «Event Shop» — меню магазина открыто
     "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
+    "rbx_resume": (1100, 830, 1380, 910),   # «Esc Resume» — открыто меню Roblox, игра клавиш не видит
     "tp_button": (1450, 780, 1920, 940),    # Teleport в карточке точки телепорта на карте
 }
 HUD_MASK = (540, 290)   # минимап и кнопки сверху слева — там те же значки, маркер там не ищем
@@ -55,6 +56,7 @@ TP_ICON_DY = 49.5       # значок Jujutsu Tech над подписью (п�
 THRESHOLD = 0.8
 CRATE_BRIGHT = 200      # надпись доступного ящика белая (255), распроданного — серая (~130)
 PRICE_DY = 85           # кнопка цены под надписью карточки
+CANCEL_DX = 320         # Cancel правее Confirm в окне покупки
 MAX_CRATES = 3          # лимит на игрока за цикл
 TIMER_ROI = (1195, 22, 1270, 56)
 OWNED_ROI = (775, 24, 855, 54)
@@ -464,6 +466,11 @@ class GlobalShop:
             _, gray = self.snap()
             if find(gray, self.tpl, "map_return"):
                 return True
+            if find(gray, self.tpl, "rbx_resume"):
+                self.m.log("магазин: открыто меню Roblox — закрываю (Esc)")
+                pydirectinput.press("esc")
+                time.sleep(1)
+                continue
             pydirectinput.press("m")
             time.sleep(1.5)
         _, gray = self.snap()
@@ -880,7 +887,7 @@ class GlobalShop:
         self.m.log("магазин: ресток — ищу Global Crate")
         self.state = "ресток, покупаю"
         self.save_snap("menu")           # как выглядел магазин в момент рестока
-        clicks = self.buy_crates()
+        clicks = self.buy_crates(owned_before)
         time.sleep(1.5)
         img, _ = self.snap()
         owned = read_owned(img)
@@ -903,26 +910,53 @@ class GlobalShop:
         self.state = f"у магазина, куплено в этот раз: {bought}"
         self.just_bought = True
 
-    def buy_crates(self):
+    def buy_crates(self, owned_before=None):
         """Скупка: доступные карточки Global Crate → цена → Confirm. Возвращает, сколько куплено."""
-        bought = 0
+        bought = 0                     # окон Confirm, закрывшихся после нажатия
+        spent = None                   # куплено по расходу токенов (точнее, но баланс обновляется с задержкой)
+        conf_since = None              # с какого момента висит окно Confirm
+        last_buy = 0.0
         seen = 0                       # сколько карточек Global Crate было видно (доступных или серых)
         scrolls = 0
+        snapped = False
         restocked = None               # когда карточки после рестока появились
         end = time.time() + self.a.shop_buy_sec
-        while bought < MAX_CRATES and time.time() < end:
+        while time.time() < end:
             img, gray = self.snap()
+            own = read_owned(img)
+            if owned_before and own and own <= owned_before and (owned_before - own) % 1000 == 0:
+                spent = (owned_before - own) // 1000
+            if spent is not None and spent >= MAX_CRATES:
+                break
             conf = find(gray, self.tpl, "confirm")
             if conf:
-                if bought == 0:
+                if not snapped:
+                    snapped = True
                     self.save_snap("confirm")     # что было на экране при первом Confirm
-                # окно подтверждения: жмём несколько раз — игра может не принять первый клик
+                conf_since = conf_since or time.time()
+                if time.time() - conf_since > 4:
+                    # окно не принимает Confirm — закрыть (Cancel правее) и нажать цену заново
+                    self.m.log("магазин: окно подтверждения зависло — Cancel и ещё раз")
+                    self.click_at(conf[0] + CANCEL_DX, conf[1], gray)
+                    conf_since = None
+                    time.sleep(0.6)
+                    continue
+                # жмём несколько раз — игра может не принять первый клик; покупка засчитана, когда окно закрылось
                 for _ in range(3):
                     self.click_at(conf[0], conf[1], gray)
                     time.sleep(0.12)
-                bought += 1
                 time.sleep(0.4)
                 continue
+            if conf_since:
+                conf_since = None
+                bought += 1
+                last_buy = time.time()
+            if bought >= MAX_CRATES:
+                if spent is None or not owned_before:
+                    break
+                if time.time() - last_buy < 2.5:   # баланс ещё может обновиться — лишнего не нажимаем
+                    time.sleep(0.2)
+                    continue
             cards = crates(gray, self.tpl)
             seen = max(seen, len(cards))
             avail = [c for c in cards if c[2]]
@@ -944,6 +978,12 @@ class GlobalShop:
             x, y, _ = avail[0]
             self.click_at(x, y + PRICE_DY, gray)
             time.sleep(0.25)
+        _, gray = self.snap()
+        conf = find(gray, self.tpl, "confirm")
+        if conf:                       # время вышло, а окно висит — закрыть, иначе не закроется магазин
+            self.click_at(conf[0] + CANCEL_DX, conf[1], gray)
+            time.sleep(0.6)
+        bought = max(bought, spent or 0)
         if bought == 0:                # ничего не купили — что было на экране (нет в продаже / серые / не нашёл)
             p = self.save_snap("no_crate")
             self.m.log(f"магазин: ящик не купился, карточек Global Crate было видно: {seen} (снимок {p.name})")

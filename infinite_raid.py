@@ -410,6 +410,9 @@ class InfiniteRaid:
                 return
             self.shop.close_menu()
             time.sleep(1)
+        _, gray = self.snap()
+        if not global_shop.find(gray, self.shop.tpl, "shop_header"):
+            return                      # закрылся с последнего раза — Esc открыл бы меню Roblox
         pydirectinput.press("esc")      # не закрылось крестиком
         time.sleep(1)
 
