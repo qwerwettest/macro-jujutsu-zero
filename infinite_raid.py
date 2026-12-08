@@ -178,14 +178,38 @@ def find_circle(img, around=False):
         # стоим внутри: кольцо видно и слева, и справа от персонажа и доходит до низа кадра
         ys, xs = np.nonzero(m)
         return bool(len(xs) > 3000 and xs.min() < 800 and xs.max() > 1120 and ys.max() >= 780)
-    n, _, st, cen = cv2.connectedComponentsWithStats(m)
-    if n < 2:
+    near = _blobs(m)
+    if not any(a > 3000 and cy > 520 and 500 < cx < 1420 for cx, cy, a, *_ in near):
+        # дальний круг — плоская горизонтальная полоска, ширина растёт к низу кадра (перспектива);
+        # голубые всполохи кристалла крупнее, но наклонные. Ник и HP режут круг на куски — склеиваем по ширине
+        far = [(a, cx, cy) for cx, cy, a, w, h, ang in _blobs(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((1, 31), np.uint8)))
+               if cy < 470 and abs(ang) <= 8 and w >= 3.5 * h and a >= 0.45 * w * h
+               and 0.65 < w / (2.6 * (cy - 370)) < 1.5]
+        if far:
+            a, cx, cy = max(far)
+            return cx, cy, a
+    # вдали на круг не похоже (наклонное, узкое, рваное) — всполох
+    ok = [(a, cx, cy) for cx, cy, a, w, h, ang in near
+          if cy >= 470 or (abs(ang) <= 10 and w >= 2 * h and a >= 0.3 * w * h)]
+    if not ok:
         return None
-    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-    area = int(st[k, cv2.CC_STAT_AREA])
-    if area < 400:
-        return None
-    return float(cen[k][0]), float(cen[k][1]), area
+    a, cx, cy = max(ok)
+    return cx, cy, a
+
+
+def _blobs(m, min_area=400):
+    """Пятна маски: (x, y центра, площадь, ширина, высота, наклон в градусах)."""
+    out = []
+    n, lab, st, cen = cv2.connectedComponentsWithStats(m)
+    for k in range(1, n):
+        x, y, w, h, a = (int(v) for v in st[k])
+        if a < min_area:
+            continue
+        ys, xs = np.nonzero(lab[y:y + h, x:x + w] == k)
+        vec = np.linalg.eigh(np.cov(xs, ys))[1]
+        ang = (np.degrees(np.arctan2(vec[1, 1], vec[0, 1])) + 90) % 180 - 90
+        out.append((float(cen[k][0]), float(cen[k][1]), a, w, h, ang))
+    return out
 
 
 POS_ROI = (60, 266, 180, 284)                # «-815, -13, 305» под миникартой
@@ -755,7 +779,8 @@ class InfiniteRaid:
                 self.m.hold(keys)
                 if y > 0.42:
                     # круг близко: короткий шаг и стоп — иначе за время распознавания (~0.3 с) пробегаем его насквозь
-                    time.sleep(0.15)
+                    # (пока не вплотную — шаг длиннее: пустой круг живёт ~15 с)
+                    time.sleep(0.15 if y > 0.48 else 0.3)
                     self.m.release()
                     time.sleep(0.1)
                 else:
