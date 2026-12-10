@@ -303,6 +303,10 @@ class MahitoRaid(RaidBase):
         if not ok:
             self.rejoin("пересоздать рейд не удалось")
 
+    def in_raid(self, img):
+        """На экране рейд Махито: видны маркеры целей или полоса HP босса (img — нормализованный RGB)."""
+        return bool(find_markers(img, self.mtpl)) or boss_hp(img) is not None
+
     # ---- перезаход в игру
 
     def rejoin(self, why):

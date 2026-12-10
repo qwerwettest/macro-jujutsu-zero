@@ -300,7 +300,17 @@ class GlobalShop:
             try:
                 fn()
             except StepFailed as e:
-                if fn == self.leave_raid:
+                if fn == self.leave_raid and self.still_in_raid():
+                    # Return нажался впустую (бывает сразу после Retry: кнопка от прошлого рейда ещё на экране,
+                    # а грузится уже новый) — персонаж снова в рейде; выходим ещё раз
+                    self.m.log(f"магазин: {e}, а персонаж всё ещё в рейде — выхожу ещё раз")
+                    try:
+                        fn()
+                    except StepFailed as e2:
+                        e = e2
+                    else:
+                        continue
+                if fn == self.leave_raid and not self.still_in_raid():
                     # после респавна нет Return — скорее всего, стоим не в рейде, а в мире (перезашли в игру):
                     # пробуем сразу карту; не выйдет — track() сам сообщит об ошибке
                     self.m.log(f"магазин: {e} — похоже, персонаж в мире, иду сразу к карте")
@@ -354,6 +364,21 @@ class GlobalShop:
             x, y = again[0], again[1]
             self.m.log("магазин: Return не нажался — жму ещё раз")
         self.close_raids_menu(60)
+
+    def still_in_raid(self):
+        """Персонаж в рейде Махито (маркеры целей или босс на экране) — через макрос рейда, если он это умеет."""
+        check = getattr(self.m, "in_raid", None)
+        if not check:
+            return False
+        for _ in range(3):                   # маркеры появляются не сразу после загрузки — пару раз посмотреть
+            try:
+                img, _ = self.snap()
+                if check(img):
+                    return True
+            except Exception:
+                return False
+            time.sleep(1.0)
+        return False
 
     def close_raids_menu(self, timeout):
         """Меню Raids/Join после выхода из рейда: крестик. Сразу после загрузки клик может не пройти —
