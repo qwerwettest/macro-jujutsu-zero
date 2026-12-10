@@ -28,7 +28,7 @@ import pydirectinput
 import digits
 import vision
 import global_shop
-from global_shop import StepFailed
+from global_shop import RobloxError, StepFailed
 
 
 class AlreadyDone(StepFailed):
@@ -294,6 +294,8 @@ class InfiniteRaid:
         self.state = "-"
         self.last = None         # итог последнего захода (для /status)
         self.skipped = False     # последний шаг пропущен (рейд в этом часу уже был)
+        self.rbx_error = False   # последний шаг упал на окне ошибки Roblox — дальше только перезаход
+        self.done_hour = None    # час ("%Y-%m-%d %H"), в котором бой уже был — после перезахода не повторять
 
     # ---- снимки и клики
 
@@ -357,8 +359,11 @@ class InfiniteRaid:
             failed = next((name for name, fn in enter[first:] if not self.step(name, fn)), None)
             if failed is None:
                 if self.step("бой", self.fight):
+                    self.done_hour = datetime.now().strftime("%Y-%m-%d %H")
                     self.step("выход из рейда", self.leave)
                 break
+            if self.rbx_error or self.error_on_screen():
+                return False                 # выкинуло из игры — вызывающий перезайдёт
             n = datetime.now()
             # рейд открыт 15 минут: не попали — пробуем снова до :inf_retry_until (если не «уже был в этом часу»)
             if self.skipped or n.hour != start_hour or n.minute >= self.a.inf_retry_until:
@@ -376,6 +381,10 @@ class InfiniteRaid:
         True — стоим в лобби Махито."""
         back = [("главное меню", self.to_menu), ("меню рейдов", self.open_raids),
                 ("создать рейд Махито", self.create_mahito), ("лобби Махито", self.lobby_start)]
+        if self.error_on_screen():
+            self.m.log("возврат в Махито: на экране окно ошибки Roblox")
+            self.state = "ошибка: окно ошибки Roblox"
+            return False
         for name, fn in back:
             if not self.step(name, fn, prefix="возврат в Махито"):
                 self.state = f"ошибка: {name}"
@@ -383,8 +392,16 @@ class InfiniteRaid:
         self.state = "рейд Махито"
         return True
 
+    def error_on_screen(self):
+        try:
+            img, _ = self.snap()
+        except Exception:
+            return False
+        return global_shop.roblox_error(img)
+
     def step(self, name, fn, prefix="бесконечный рейд"):
         self.skipped = False
+        self.rbx_error = False
         self.state = f"{prefix}: {name}"
         self.shop.state = self.state
         self.m.log(f"{prefix}: {name}")
@@ -399,6 +416,7 @@ class InfiniteRaid:
             return False
         except StepFailed as e:
             self.m.release()
+            self.rbx_error = isinstance(e, RobloxError)
             self.shop.fail(f"{prefix}: {name}", e)
             self.last = f"{time.strftime('%H:%M')} ошибка на шаге «{name}»: {e}"
             return False

@@ -50,6 +50,7 @@ ROI = {
     "rbx_respawn": (0, 950, 500, 1080),     # кнопка Respawn в меню Roblox (Esc)
     "rbx_resume": (1100, 830, 1380, 910),   # «Esc Resume» — открыто меню Roblox, игра клавиш не видит
     "tp_button": (1450, 780, 1920, 940),    # Teleport в карточке точки телепорта на карте
+    "buy_failed": (780, 560, 1140, 690),    # Okay в окне «Purchase Failed» (ящики разобрали / сервер не ответил)
 }
 HUD_MASK = (540, 290)   # минимап и кнопки сверху слева — там те же значки, маркер там не ищем
 TP_ICON_DY = 49.5       # значок Jujutsu Tech над подписью (при масштабе шаблона 1.0)
@@ -180,6 +181,26 @@ class StepFailed(Exception):
     pass
 
 
+class RobloxError(StepFailed):
+    """На экране окно ошибки Roblox — дальше только перезаход в игру."""
+
+
+ERR_GRAY = (57, 59, 61)      # фон окна ошибки Roblox
+
+
+def roblox_error(img):
+    """Окно ошибки самого Roblox (Disconnected, Teleport Failed, Connection Failed …): серое окно 400×250
+    по центру экрана, правая кнопка белая. img — RGB кадр шириной 1920. Рамка у всех таких окон одна, до пикселя."""
+    if img is None or img.shape[0] < 700:
+        return False
+    im = img.astype(np.int16)
+    for band in (im[418:428, 770:1150], im[575:595, 770:1150]):   # верх окна и полоса над кнопками
+        if np.abs(band.mean((0, 1)) - ERR_GRAY).max() > 8 or band.std() > 6:
+            return False
+    btn = np.concatenate([im[615:640, 975:1000].reshape(-1, 3), im[615:640, 1110:1130].reshape(-1, 3)])
+    return int(btn.min()) > 230
+
+
 class GlobalShop:
     """Поход в Global Shop и покупка ящиков. m — макрос рейда (клики, снимки, лог, уведомления)."""
 
@@ -210,6 +231,8 @@ class GlobalShop:
         while time.time() < end:
             self.check_running()
             img, gray = self.snap()
+            if roblox_error(img):
+                raise RobloxError("на экране окно ошибки Roblox")
             hit = find(gray, self.tpl, name)
             if hit:
                 return hit, img, gray
@@ -928,6 +951,14 @@ class GlobalShop:
                 spent = (owned_before - own) // 1000
             if spent is not None and spent >= MAX_CRATES:
                 break
+            fail = find(gray, self.tpl, "buy_failed")
+            if fail:
+                # «Purchase Failed» — сервер покупку не принял (обычно ящики уже разобрали); закрыть и смотреть дальше
+                self.m.log("магазин: покупка не прошла (Purchase Failed) — Okay")
+                self.click_at(fail[0], fail[1], gray)
+                conf_since = None
+                time.sleep(0.6)
+                continue
             conf = find(gray, self.tpl, "confirm")
             if conf:
                 if not snapped:
@@ -982,6 +1013,11 @@ class GlobalShop:
         conf = find(gray, self.tpl, "confirm")
         if conf:                       # время вышло, а окно висит — закрыть, иначе не закроется магазин
             self.click_at(conf[0] + CANCEL_DX, conf[1], gray)
+            time.sleep(0.6)
+            _, gray = self.snap()
+        fail = find(gray, self.tpl, "buy_failed")
+        if fail:
+            self.click_at(fail[0], fail[1], gray)
             time.sleep(0.6)
         bought = max(bought, spent or 0)
         if bought == 0:                # ничего не купили — что было на экране (нет в продаже / серые / не нашёл)

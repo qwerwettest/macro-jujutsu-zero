@@ -28,6 +28,8 @@
 
 import argparse
 import json
+import os
+import subprocess
 import random
 import threading
 import time
@@ -45,7 +47,7 @@ import vision
 import global_shop
 from global_shop import GlobalShop
 from infinite_raid import InfiniteRaid
-from winutil import find_window, user32
+from winutil import find_window, focus_window, user32
 from raid_base import RaidBase, find_button, load_templates, technique_equipped
 
 pydirectinput.PAUSE = 0.03
@@ -56,6 +58,9 @@ STATS_PATH = BASE / "mahito_stats.json"
 UNREAD_DIR = BASE / "snaps" / "mahito_unread"
 KEY_TOGGLE = "f8"
 KEY_EXIT = "end"
+ROBLOX_URI = "roblox://placeId=128451689942376"   # Jujutsu Zero (главное меню игры)
+REJOIN_MAX = 3              # перезаходов в игру за час; больше — пауза (что-то сломалось всерьёз)
+NO_WINDOW_SEC = 60          # окна Roblox нет столько секунд (вылет) — перезайти
 MOVE_KEYS = ("w", "a", "s", "d")
 
 # Все координаты — в кадре, приведённом к ширине 1920 (vision.normalize), высота 1080.
@@ -233,6 +238,8 @@ class MahitoRaid(RaidBase):
         self.phase = None
         self.hwnd = None
         self.pending_sec = None      # длительность рейда, пока не дошли до окна наград
+        self.rejoins = []            # когда перезаходили в игру (не больше REJOIN_MAX за час)
+        self.no_window_since = None  # с какого момента нет окна Roblox
 
     def log(self, msg):
         line = f"[{datetime.now():%H:%M:%S}] {msg}"
@@ -283,10 +290,7 @@ class MahitoRaid(RaidBase):
         Выходим в главное меню и создаём рейд Махито заново. Не помогло и это — пауза."""
         self.fail_streak = 0
         if self.recovered:
-            self.log("рейд не идёт и после пересоздания — пауза (нужно перезайти в игру, потом F8)")
-            self.notify("🛑 Махито: игра сломалась и пересоздание рейда не помогло. "
-                        "Перезайди в игру и нажми F8 (или старт в боте)", with_screen=True)
-            self.running.clear()
+            self.rejoin("рейд не идёт и после пересоздания")
             return
         self.recovered = True
         self.log("респавн не помогает — выхожу в главное меню и создаю рейд Махито заново")
@@ -297,8 +301,98 @@ class MahitoRaid(RaidBase):
         self.failed = False
         self.last_button = time.time()
         if not ok:
-            self.log("пересоздать рейд не удалось — пауза (F8, чтобы продолжить)")
+            self.rejoin("пересоздать рейд не удалось")
+
+    # ---- перезаход в игру
+
+    def rejoin(self, why):
+        """Игра сломалась так, что из неё не выбраться (вылет, окно ошибки Roblox, карта не грузится, меню не
+        открывается): закрыть Roblox, запустить игру заново, Start в главном меню — и дальше как со старта
+        --in-world (бесконечный рейд, если он ещё открыт и в этом часу не пройден, иначе Махито).
+        Больше REJOIN_MAX раз за час или игра не запустилась — пауза. True — персонаж в мире."""
+        self.release()
+        now = time.time()
+        self.rejoins = [t for t in self.rejoins if now - t < 3600]
+        if len(self.rejoins) >= REJOIN_MAX:
+            self.log(f"{why} — перезаходил уже {len(self.rejoins)} раза за час, пауза (F8, чтобы продолжить)")
+            self.notify(f"🛑 Махито: {why}; перезаходил в игру {len(self.rejoins)} раза за час — стою на паузе",
+                        with_screen=True)
             self.running.clear()
+            return False
+        self.rejoins.append(now)
+        self.log(f"{why} — перезахожу в игру")
+        self.notify(f"🔄 Махито: {why} — перезахожу в игру", with_screen=True)
+        if self.hwnd:
+            self.recovery.shop.save_snap("rejoin")      # что было на экране перед перезаходом
+        for attempt in (1, 2):
+            if not self.running.is_set():
+                return False
+            if self.launch_game():
+                break
+            self.log(f"перезаход: попытка {attempt} не удалась")
+        else:
+            self.log("перезайти в игру не удалось — пауза (F8, чтобы продолжить)")
+            self.notify("🛑 Махито: перезайти в игру не удалось — стою на паузе", with_screen=True)
+            self.running.clear()
+            return False
+        # дальше — как старт в мире
+        self.fail_streak, self.recovered, self.failed = 0, False, False
+        self.raid_start = self.lobby_since = None
+        self.nav = None
+        self.phase = self.stage = None
+        self.last_button = time.time()
+        self.a.in_world = True
+        self._world_start_done = False
+        if self.inf:
+            self.a.to_mahito = self.inf.done_hour == datetime.now().strftime("%Y-%m-%d %H")
+        if self.shop:
+            self.shop.at_shop = False
+            self.shop._went = False
+        self.log("перезаход: персонаж в мире")
+        return True
+
+    def launch_game(self):
+        """Закрыть Roblox, открыть игру по ссылке, нажать Start в главном меню. True — персонаж в мире."""
+        subprocess.run(["taskkill", "/F", "/IM", "RobloxPlayerBeta.exe"], capture_output=True)
+        time.sleep(5)
+        self.log("перезаход: запускаю Roblox")
+        os.startfile(ROBLOX_URI)
+        shop = self.recovery.shop
+        end = time.time() + 180
+        started = None
+        while time.time() < end:
+            if not self.running.is_set():
+                return False
+            time.sleep(2)
+            hwnd = find_window(self.a.window)
+            if not hwnd:
+                continue
+            self.hwnd = hwnd
+            if user32.GetForegroundWindow() != hwnd:
+                focus_window(hwnd)
+                time.sleep(1)
+            try:
+                img, gray = shop.snap()
+            except Exception:
+                continue
+            if global_shop.roblox_error(img):
+                shop.save_snap("rejoin_error")
+                self.log("перезаход: Roblox показал окно ошибки")
+                return False
+            hit = global_shop.find(gray, shop.tpl, "menu_start")
+            if hit:
+                if started is None:
+                    self.log("перезаход: главное меню — Start")
+                started = started or time.time()
+                shop.click_at(hit[0], hit[1], gray)
+                time.sleep(2)
+                continue
+            if started:                     # Start был и пропал — игра грузит мир
+                time.sleep(8)
+                return True
+        shop.save_snap("rejoin_timeout")
+        self.log("перезаход: главное меню игры не появилось за 3 минуты")
+        return False
 
     # ---- клавиши движения
 
@@ -316,6 +410,7 @@ class MahitoRaid(RaidBase):
     def toggle(self):
         super().toggle()
         self.fail_streak, self.recovered = 0, False     # после ручного перезахода — с чистого листа
+        self.rejoins = []
         if not self.running.is_set():
             self.release()
 
@@ -592,7 +687,16 @@ class MahitoRaid(RaidBase):
                 self.release()
                 self.running.wait()
             hwnd = self.hwnd = find_window(self.a.window)
-            if not hwnd or user32.GetForegroundWindow() != hwnd:
+            if not hwnd:
+                self.release()
+                self.no_window_since = self.no_window_since or time.time()
+                if time.time() - self.no_window_since > NO_WINDOW_SEC:
+                    self.no_window_since = None
+                    self.rejoin("окна Roblox нет больше минуты (вылет?)")
+                time.sleep(1)
+                continue
+            self.no_window_since = None
+            if user32.GetForegroundWindow() != hwnd:
                 self.release()
                 time.sleep(1)
                 continue
@@ -616,8 +720,7 @@ class MahitoRaid(RaidBase):
                     self.last_button = time.time()
                     self.raid_start = self.lobby_since = None
                     if not ok:
-                        self.log("возврат в Махито не удался — пауза (F8, чтобы продолжить)")
-                        self.running.clear()
+                        self.rejoin("возврат в Махито не удался")
                     continue
 
             # Global Shop: за shop_leave_min мин до :00 бросаем рейд и идём к магазину, потом стоим там
@@ -637,8 +740,7 @@ class MahitoRaid(RaidBase):
                                 self.last_button = time.time()
                                 self.raid_start = self.lobby_since = None
                                 if not ok:
-                                    self.log("возврат в Махито не удался — пауза (F8, чтобы продолжить)")
-                                    self.running.clear()
+                                    self.rejoin("возврат в Махито не удался")
                             else:
                                 self.shop.close_menu()
                         continue
@@ -664,8 +766,7 @@ class MahitoRaid(RaidBase):
                             self.last_button = time.time()
                             self.raid_start = self.lobby_since = None
                             if not ok:
-                                self.log("возврат в Махито не удался — пауза (F8, чтобы продолжить)")
-                                self.running.clear()
+                                self.rejoin("возврат в Махито не удался")
                         continue
                 except Exception as e:
                     self.release()
@@ -679,6 +780,11 @@ class MahitoRaid(RaidBase):
             except Exception as e:
                 self.log(f"ошибка снимка экрана: {e}")
                 time.sleep(1)
+                continue
+
+            # окно ошибки Roblox (отключение, телепорт не удался) — из игры выкинуло, только перезаход
+            if global_shop.roblox_error(img):
+                self.rejoin("окно ошибки Roblox")
                 continue
 
             # открыто меню Roblox (Esc) — персонаж не двигается, ничего не работает; закрыть
@@ -698,11 +804,12 @@ class MahitoRaid(RaidBase):
                 time.sleep(0.5)
                 continue
 
-            if not self.stuck_sent and time.time() - self.last_button > self.a.stuck_min * 60:
-                self.stuck_sent = True
-                self.log(f"больше {self.a.stuck_min} мин не видно ни одной кнопки рейда — похоже, застрял")
-                self.notify(f"⚠️ Махито: {self.a.stuck_min} мин не видно кнопок рейда, проверь игру",
-                            with_screen=True)
+            if time.time() - self.last_button > self.a.stuck_min * 60:
+                # ни одной кнопки рейда за stuck_min минут (рейд идёт ~1 мин) — игра не там, где надо
+                # (домашняя страница Roblox, зависшая загрузка …) — перезайти
+                self.last_button = time.time()
+                self.rejoin(f"больше {self.a.stuck_min} мин не видно ни одной кнопки рейда")
+                continue
 
             if self.check_stage():
                 continue
@@ -818,7 +925,7 @@ def main():
     ap.add_argument("--inf-respawn-wait", type=float, default=4, help="пауза после респавна в бесконечном рейде, с")
     ap.add_argument("--low-hp", type=float, default=0.35, help="доля своего HP, ниже которой уворачиваться от босса")
     ap.add_argument("--dodge-key", default="q")
-    ap.add_argument("--stuck-min", type=float, default=10, help="через сколько минут без кнопок слать «застрял»")
+    ap.add_argument("--stuck-min", type=float, default=10, help="столько минут без кнопок рейда — перезайти в игру")
     ap.add_argument("--window", default="Roblox")
     ap.add_argument("--on", action="store_true", help="начать сразу, без F8")
     ap.add_argument("--to-mahito", action="store_true",
