@@ -370,6 +370,10 @@ class InfiniteRaid:
                 break
             self.m.release()
             time.sleep(1.5)
+            if self.wait_panel(6):     # шаг «не удался», а рейд на самом деле начался — сразу в бой
+                self.m.log(f"бесконечный рейд: шаг «{failed}» не удался, но персонаж уже в рейде — в бой")
+                first = len(enter)
+                continue
             _, gray = self.snap()
             first = 1 if find(gray, self.tpl, "prompt") else 0
             self.m.log(f"бесконечный рейд: попытка {attempt} не удалась ({failed}) — пробую ещё раз "
@@ -391,6 +395,20 @@ class InfiniteRaid:
                 return False
         self.state = "рейд Махито"
         return True
+
+    def wait_panel(self, sec):
+        """Ждать до sec секунд панель «Infinite Raid» (рейд идёт). True — появилась."""
+        end = time.time() + sec
+        while True:
+            try:
+                _, gray = self.snap()
+                if find(gray, self.tpl, "panel"):
+                    return True
+            except Exception:
+                pass
+            if time.time() >= end:
+                return False
+            time.sleep(1)
 
     def error_on_screen(self):
         try:
@@ -681,6 +699,11 @@ class InfiniteRaid:
                     return                           # рейд начался
                 now = time.time()
                 if inside_since and now - inside_since > self.a.inf_stand_sec:
+                    # отсчёт бывает не распознан (серые буквы) — рейд мог вот-вот начаться: стоим и ждём панель
+                    self.m.release()
+                    if self.wait_panel(12):
+                        self.m.log("бесконечный рейд: отсчёт не распознал, но рейд начался")
+                        return
                     raise StepFailed(f"простоял в круге {self.a.inf_stand_sec:.0f} с — рейд не начался")
                 if inside_since and now - last_inside > 3:
                     inside_since = None              # из круга вышли (а не мигнуло распознавание)
