@@ -935,6 +935,9 @@ class GlobalShop:
         self.m.log("магазин: ресток — ищу Global Crate")
         self.state = "ресток, покупаю"
         self.save_snap("menu")           # как выглядел магазин в момент рестока
+        # баланс «до» — на момент рестока: пока ждали, токены могли уйти на другое (покупка вручную)
+        img, _ = self.snap()
+        owned_before = read_owned(img) or owned_before
         clicks = self.buy_crates(owned_before)
         time.sleep(1.5)
         img, _ = self.snap()
@@ -947,7 +950,9 @@ class GlobalShop:
         if clicks:
             self.save_snap("after_buy")          # магазин после покупки — сверить с расходом токенов
         # сколько куплено на самом деле — по расходу токенов (ящик 1000); не прочиталось — по подтверждениям
-        if owned_before and owned is not None and 0 <= owned_before - owned <= MAX_CRATES * 1000:
+        if not clicks:
+            bought = 0                           # ничего не нажимали — расход токенов не наш
+        elif owned_before and owned is not None and 0 <= owned_before - owned <= MAX_CRATES * 1000:
             bought = (owned_before - owned) // 1000
         else:
             bought = clicks
